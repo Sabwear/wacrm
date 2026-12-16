@@ -26,8 +26,8 @@ Like Docker builds, Next.js inlines `NEXT_PUBLIC_*` variables into client bundle
 ## Import from GitHub (Cloudflare Workers Builds)
 
 1. In the Cloudflare dashboard, go to **Workers & Pages → Create → Workers → Import a repository** and select your GitHub repo (`main` branch).
-2. Under **Build configuration**, set:
-   - **Build command**: `npx opennextjs-cloudflare build`
+2. Under **Build configuration**, either keep Cloudflare's defaults or set explicitly:
+   - **Build command**: `npm run build` *(automatically runs `opennextjs-cloudflare build` when `WORKERS_CI` is set)* or `npx opennextjs-cloudflare build`
    - **Deploy command**: `npx wrangler deploy` *(or leave Build command empty and set Deploy command to `npm run deploy`)*
 3. Under **Build variables and secrets** (needed during `next build` so `NEXT_PUBLIC_*` values are inlined into client bundles):
    - `NEXT_PUBLIC_SUPABASE_URL` = `https://your-project.supabase.co`
