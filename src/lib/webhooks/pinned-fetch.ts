@@ -1,7 +1,12 @@
 import dns from 'node:dns'
 import { isIP, type LookupFunction } from 'node:net'
 import { Agent, buildConnector, fetch as undiciFetch } from 'undici'
-import { isPrivateOrReservedIp, normalizedHostSet, type DeliverableUrlOptions } from './ssrf'
+import {
+  isDeliverableUrl,
+  isPrivateOrReservedIp,
+  normalizedHostSet,
+  type DeliverableUrlOptions,
+} from './ssrf'
 
 export const BLOCKED_DESTINATION_CODE = 'ERR_BLOCKED_DESTINATION'
 
@@ -33,6 +38,13 @@ export interface PinnedFetchInit {
 
 function bareHost(host: string): string {
   return host.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+}
+
+function isCloudflareWorkers(): boolean {
+  return (
+    typeof navigator !== 'undefined' &&
+    navigator.userAgent === 'Cloudflare-Workers'
+  )
 }
 
 function pinnedLookup(allowed: Set<string>): LookupFunction {
@@ -91,6 +103,22 @@ export async function pinnedFetch(
   init: PinnedFetchInit,
   options: DeliverableUrlOptions = {},
 ): Promise<Response> {
+  if (isCloudflareWorkers()) {
+    // Cloudflare Workers does not support undici's raw Node TCP/TLS connector;
+    // re-run the SSRF check and delegate to Workers' native fetch() (which
+    // also enforces global_fetch_strictly_public at the edge).
+    if (!(await isDeliverableUrl(url, options))) {
+      let host = url
+      try {
+        host = bareHost(new URL(url).hostname)
+      } catch {
+        // fall back to raw string
+      }
+      throw new BlockedDestinationError(host)
+    }
+    return globalThis.fetch(url, init)
+  }
+
   const res = await undiciFetch(url, { ...init, dispatcher: agentFor(options) })
   return res as unknown as Response
 }

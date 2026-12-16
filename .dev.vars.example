@@ -1,0 +1,13 @@
+# Local Wrangler (`npm run preview`) environment variables.
+# Copy to `.dev.vars` and fill in your values (never commit `.dev.vars`).
+NEXTJS_ENV=development
+
+# Required runtime secrets (in production, upload with `npx wrangler secret put <NAME>`):
+# NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
+# NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-key
+# SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
+# ENCRYPTION_KEY=your-64-char-hex-key-here
+# META_APP_SECRET=your-meta-app-secret
+
+# Optional: enables scheduled cron triggers in worker.ts
+# AUTOMATION_CRON_SECRET=generate-a-long-random-string

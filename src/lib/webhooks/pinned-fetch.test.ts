@@ -136,6 +136,24 @@ describe('pinnedFetch', () => {
     expect(res.status).toBe(200)
     expect(connections).toBe(1)
   })
+
+  it('uses globalThis.fetch with SSRF check on Cloudflare Workers', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' })
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response('ok', { status: 200 }))
+
+    const blocked = await pinnedFetch('http://127.0.0.1/hook', { redirect: 'manual' }).catch(
+      (e: unknown) => e,
+    )
+    expect(isBlockedDestinationError(blocked)).toBe(true)
+    expect(fetchSpy).not.toHaveBeenCalled()
+
+    const res = await pinnedFetch('https://8.8.8.8/hook', { redirect: 'manual' })
+    expect(res.status).toBe(200)
+    expect(fetchSpy).toHaveBeenCalledWith('https://8.8.8.8/hook', { redirect: 'manual' })
+    vi.unstubAllGlobals()
+  })
 })
 
 describe('DNS rebinding after the up-front check (GHSA-4439-gv39-j8j4)', () => {
