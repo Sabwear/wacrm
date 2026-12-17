@@ -42,10 +42,12 @@ export function isSetupCompleted(): boolean {
 }
 
 /**
- * Checks whether the configured Supabase project is missing the core
- * `public.profiles` table (PostgREST PGRST205 / 42P01). Only returns true when
- * Supabase explicitly confirms the table is missing so transient network
- * blips never reopen setup routes unexpectedly.
+ * Checks whether the configured Supabase project is missing the final schema
+ * objects from the bundled migrations (for example `public.profiles` before
+ * 001 or `whatsapp_config.app_secret_binding` before 070). Checking the final
+ * migration's column guarantees multi-batch browser migrations stay open from
+ * 0% all the way to 100% rather than locking out right after migration 001.
+ * Only returns true when Supabase explicitly reports a missing table/column.
  */
 export async function isDatabaseMissing(
   overrideUrl?: string,
@@ -63,19 +65,24 @@ export async function isDatabaseMissing(
   if (!url || !key) return true;
 
   try {
-    const res = await fetch(`${url}/rest/v1/profiles?select=id&limit=1`, {
-      method: "GET",
-      headers: {
-        apikey: key,
-        Authorization: `Bearer ${key}`,
+    const res = await fetch(
+      `${url}/rest/v1/whatsapp_config?select=app_secret_binding&limit=1`,
+      {
+        method: "GET",
+        headers: {
+          apikey: key,
+          Authorization: `Bearer ${key}`,
+        },
+        signal: AbortSignal.timeout(3000),
       },
-      signal: AbortSignal.timeout(3000),
-    });
+    );
 
     if (res.ok) return false;
 
     const text = await res.text();
-    if (/PGRST205|42P01|Could not find the table|does not exist/i.test(text)) {
+    if (
+      /PGRST204|PGRST205|42P01|42703|Could not find|does not exist/i.test(text)
+    ) {
       return true;
     }
     return false;

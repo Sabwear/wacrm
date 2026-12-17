@@ -33,7 +33,7 @@ export function AccountAccessAlert() {
   if (accountStatus === "loading" || accountStatus === "ready") return null;
 
   const needsDatabaseSetup =
-    /PGRST205|42P01|schema cache|public\.profiles|does not exist/i.test(
+    /PGRST204|PGRST205|42P01|42703|schema cache|public\.profiles|does not exist|Could not find/i.test(
       accountStatusDetail ?? "",
     );
 

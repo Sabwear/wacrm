@@ -136,6 +136,7 @@ describe("POST /api/setup/migrate", () => {
       .mockResolvedValueOnce(
         new Response(JSON.stringify([{ version: "001" }]), { status: 200 }),
       )
+      .mockResolvedValueOnce(new Response("[]", { status: 200 }))
       .mockResolvedValueOnce(new Response("[]", { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
 
@@ -165,12 +166,16 @@ describe("POST /api/setup/migrate", () => {
       done: true,
       nextFilename: null,
     });
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
     const [, init] = fetchMock.mock.calls[2];
     const sentBody = JSON.parse(init.body as string);
     expect(sentBody.query).toContain("CREATE TABLE IF NOT EXISTS t2");
     expect(sentBody.query).toContain(
       "INSERT INTO supabase_migrations.schema_migrations",
+    );
+    const [, notifyInit] = fetchMock.mock.calls[3];
+    expect(JSON.parse(notifyInit.body as string).query).toContain(
+      "NOTIFY pgrst",
     );
   });
 

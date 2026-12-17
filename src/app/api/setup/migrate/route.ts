@@ -398,6 +398,13 @@ COMMIT;`;
     }
 
     const finalSummary = buildStatusSummary(appliedSet);
+    if (finalSummary.done) {
+      await runSupabaseQuery(
+        parsedRef,
+        accessToken,
+        "NOTIFY pgrst, 'reload schema';",
+      ).catch(() => {});
+    }
     const authConfigured =
       finalSummary.done && siteUrl
         ? await syncSupabaseAuthUrls(parsedRef, accessToken, siteUrl)
