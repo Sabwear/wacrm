@@ -5,15 +5,12 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
-  ClipboardPaste,
+  ChevronDown,
   CloudUpload,
   Copy,
   Database,
   Download,
   ExternalLink,
-  Eye,
-  EyeOff,
-  KeyRound,
   Loader2,
   Play,
   RefreshCw,
@@ -28,7 +25,6 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import {
   buildEnvEntries,
@@ -42,9 +38,17 @@ import {
 export type { SetupStatus };
 
 export interface SetupGuideDefaults {
+  supabaseUrl: string;
+  supabaseAnonKey: string;
   encryptionKey: string;
   cronSecret: string;
   siteUrl: string;
+}
+
+interface SupabaseProjectOption {
+  id: string;
+  name: string;
+  region: string;
 }
 
 interface MigrationProgressState {
@@ -53,18 +57,11 @@ interface MigrationProgressState {
   remainingCount: number;
   done: boolean;
   nextFilename: string | null;
-  lastApplied?: string[];
 }
 
 interface CfAccountOption {
   id: string;
   name: string;
-}
-
-function randomHex(bytes: number): string {
-  const arr = new Uint8Array(bytes);
-  crypto.getRandomValues(arr);
-  return Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 function downloadTextFile(filename: string, content: string, mimeType: string) {
@@ -89,38 +86,31 @@ export function SetupGuide({
   defaults: SetupGuideDefaults;
 }) {
   const [values, setValues] = useState<SetupEnvValues>({
-    supabaseUrl: "",
-    supabaseAnonKey: "",
+    supabaseUrl: defaults.supabaseUrl,
+    supabaseAnonKey: defaults.supabaseAnonKey,
     supabaseServiceRoleKey: "",
     encryptionKey: defaults.encryptionKey,
     cronSecret: defaults.cronSecret,
     metaAppSecret: "",
     siteUrl: defaults.siteUrl,
   });
-  const [quickPaste, setQuickPaste] = useState("");
-  const [onlyMissing, setOnlyMissing] = useState(
-    () =>
-      status.supabaseUrl ||
-      status.supabaseAnonKey ||
-      status.supabaseServiceRoleKey ||
-      status.encryptionKey ||
-      status.cronSecret ||
-      status.metaAppSecret,
-  );
-  const [revealValues, setRevealValues] = useState(false);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [pasteFeedback, setPasteFeedback] = useState<string | null>(null);
 
-  // Automatic database migration state
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // Supabase token + discovery + migrations
   const [supabaseAccessToken, setSupabaseAccessToken] = useState("");
-  const [migrationRunning, setMigrationRunning] = useState(false);
+  const [projects, setProjects] = useState<SupabaseProjectOption[]>([]);
+  const [selectedRef, setSelectedRef] = useState(() =>
+    extractSupabaseProjectRef(defaults.supabaseUrl) ?? "",
+  );
   const [migrationChecking, setMigrationChecking] = useState(false);
+  const [migrationRunning, setMigrationRunning] = useState(false);
   const [migrationState, setMigrationState] =
     useState<MigrationProgressState | null>(null);
-  const [migrationError, setMigrationError] = useState<string | null>(null);
+  const [supabaseError, setSupabaseError] = useState<string | null>(null);
   const [copyingAllSql, setCopyingAllSql] = useState(false);
 
-  // Direct Cloudflare variable sync state
+  // Cloudflare direct upload
   const [cfApiToken, setCfApiToken] = useState("");
   const [cfAccountId, setCfAccountId] = useState("");
   const [cfWorkerName, setCfWorkerName] = useState("watsapp");
@@ -138,83 +128,103 @@ export function SetupGuide({
     }, 2000);
   };
 
-  const handleQuickPasteChange = (raw: string) => {
-    setQuickPaste(raw);
-    const parsed = parseSupabaseEnvInput(raw);
-    const keys = Object.keys(parsed) as (keyof SetupEnvValues)[];
-    if (keys.length === 0) {
-      setPasteFeedback(null);
-      return;
-    }
-    setValues((prev) => ({
-      ...prev,
-      ...parsed,
-    }));
-    setPasteFeedback(
-      `Detected ${keys.length} variable${keys.length === 1 ? "" : "s"}`,
-    );
-  };
-
   const entries = useMemo(() => buildEnvEntries(values, status), [values, status]);
   const dotEnvContent = useMemo(
-    () => formatDotEnv(entries, { onlyMissing }),
-    [entries, onlyMissing],
+    () => formatDotEnv(entries, { onlyMissing: false }),
+    [entries],
   );
   const projectRef = useMemo(
-    () => extractSupabaseProjectRef(values.supabaseUrl),
-    [values.supabaseUrl],
+    () => selectedRef || extractSupabaseProjectRef(values.supabaseUrl) || "",
+    [selectedRef, values.supabaseUrl],
   );
 
   const readySecretsMap = useMemo(() => {
     const out: Record<string, string> = {};
     for (const entry of entries) {
-      if (onlyMissing && entry.presentInWorker) continue;
       if (entry.value) {
         out[entry.key] = entry.value;
       }
     }
     return out;
-  }, [entries, onlyMissing]);
+  }, [entries]);
 
-  const filledCount = entries.filter((entry) => Boolean(entry.value)).length;
-  const supabaseReady = Boolean(
-    values.supabaseUrl.trim() && values.supabaseAnonKey.trim(),
-  );
+  const discoverAndCheckSupabase = async (overrideRef?: string) => {
+    setSupabaseError(null);
+    const token = supabaseAccessToken.trim();
+    if (!token) {
+      setSupabaseError("Paste your Supabase Personal Access Token (sbp_...) first.");
+      return;
+    }
 
-  const checkMigrationStatus = async () => {
-    setMigrationError(null);
     setMigrationChecking(true);
     try {
       const res = await fetch("/api/setup/migrate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          accessToken: token,
           supabaseUrl: values.supabaseUrl,
-          accessToken: supabaseAccessToken,
-          action: "status",
+          projectRef: overrideRef ?? (selectedRef || undefined),
+          action: "discover",
         }),
       });
       const json = await res.json();
       if (!res.ok) {
-        setMigrationError(json.error ?? "Failed to check migration status.");
+        setSupabaseError(json.error ?? "Failed to connect to Supabase.");
         return;
       }
-      setMigrationState({
-        total: json.total,
-        appliedCount: json.appliedCount,
-        remainingCount: json.remainingCount,
-        done: Boolean(json.done),
-        nextFilename: json.nextFilename ?? null,
-      });
+
+      const foundProjects = Array.isArray(json.projects)
+        ? (json.projects as SupabaseProjectOption[])
+        : [];
+      setProjects(foundProjects);
+
+      if (foundProjects.length === 0) {
+        setSupabaseError(
+          "No Supabase projects found under this account. Create a free project on supabase.com first.",
+        );
+        return;
+      }
+
+      if (json.selectedProject) {
+        const sp = json.selectedProject as {
+          ref: string;
+          supabaseUrl: string;
+          anonKey?: string;
+          serviceRoleKey?: string;
+        };
+        setSelectedRef(sp.ref);
+        setValues((prev) => ({
+          ...prev,
+          supabaseUrl: sp.supabaseUrl || prev.supabaseUrl,
+          supabaseAnonKey: sp.anonKey || prev.supabaseAnonKey,
+          supabaseServiceRoleKey:
+            sp.serviceRoleKey || prev.supabaseServiceRoleKey,
+        }));
+      }
+
+      if (json.migrationStatus) {
+        setMigrationState(json.migrationStatus as MigrationProgressState);
+      }
     } catch {
-      setMigrationError("Network error while checking database migrations.");
+      setSupabaseError("Network error while connecting to Supabase.");
     } finally {
       setMigrationChecking(false);
     }
   };
 
   const runAllMigrations = async () => {
-    setMigrationError(null);
+    setSupabaseError(null);
+    const token = supabaseAccessToken.trim();
+    if (!token) {
+      setSupabaseError("Paste your Supabase Personal Access Token (sbp_...) first.");
+      return;
+    }
+    if (!projectRef) {
+      await discoverAndCheckSupabase();
+      return;
+    }
+
     setMigrationRunning(true);
     try {
       let done = false;
@@ -223,8 +233,9 @@ export function SetupGuide({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            accessToken: token,
+            projectRef,
             supabaseUrl: values.supabaseUrl,
-            accessToken: supabaseAccessToken,
             action: "apply-next",
             batchSize: 5,
           }),
@@ -240,7 +251,7 @@ export function SetupGuide({
               nextFilename: json.failedFilename ?? null,
             });
           }
-          setMigrationError(json.error ?? "Failed to apply migrations.");
+          setSupabaseError(json.error ?? "Failed to apply migrations.");
           break;
         }
         done = Boolean(json.done);
@@ -250,11 +261,10 @@ export function SetupGuide({
           remainingCount: json.remainingCount,
           done,
           nextFilename: json.nextFilename ?? null,
-          lastApplied: json.appliedNow,
         });
       }
     } catch {
-      setMigrationError("Network error while applying database migrations.");
+      setSupabaseError("Network error while applying migrations.");
     } finally {
       setMigrationRunning(false);
     }
@@ -262,11 +272,11 @@ export function SetupGuide({
 
   const copyAllSql = async () => {
     setCopyingAllSql(true);
-    setMigrationError(null);
+    setSupabaseError(null);
     try {
       const res = await fetch("/api/setup/migrations.sql");
       if (!res.ok) {
-        setMigrationError("Could not load combined SQL script.");
+        setSupabaseError("Could not load SQL script.");
         return;
       }
       const sql = await res.text();
@@ -276,7 +286,7 @@ export function SetupGuide({
         setCopiedId((current) => (current === "all-sql" ? null : current));
       }, 2000);
     } catch {
-      setMigrationError("Failed to copy SQL script.");
+      setSupabaseError("Failed to copy SQL script.");
     } finally {
       setCopyingAllSql(false);
     }
@@ -285,6 +295,18 @@ export function SetupGuide({
   const saveToCloudflare = async () => {
     setCfError(null);
     setCfSavedKeys(null);
+
+    if (!cfApiToken.trim()) {
+      setCfError("Paste your Cloudflare API Token first.");
+      return;
+    }
+    if (!values.supabaseUrl.trim() || !values.supabaseAnonKey.trim()) {
+      setCfError(
+        "Connect Supabase in Step 1 first (or enter your Supabase URL & Anon Key manually).",
+      );
+      return;
+    }
+
     setCfSaving(true);
     try {
       const res = await fetch("/api/setup/cloudflare", {
@@ -327,274 +349,162 @@ export function SetupGuide({
     ? `https://supabase.com/dashboard/project/${projectRef}`
     : "https://supabase.com/dashboard/project/_";
 
+  const statusChips = [
+    { label: "Supabase URL", ok: status.supabaseUrl },
+    { label: "Anon Key", ok: status.supabaseAnonKey },
+    { label: "Service Role", ok: status.supabaseServiceRoleKey },
+    { label: "Encryption Key", ok: status.encryptionKey },
+    { label: "Cron Secret", ok: status.cronSecret },
+    { label: "Meta Secret", ok: status.metaAppSecret },
+  ];
+
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4 py-10">
-      <div className="w-full max-w-3xl space-y-6">
+      <div className="w-full max-w-2xl space-y-5">
         <Card className="border-border bg-card">
-          <CardHeader>
-            <CardTitle className="text-2xl text-foreground">
-              Easy wacrm Setup Wizard
-            </CardTitle>
+          <CardHeader className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <CardTitle className="text-2xl text-foreground">
+                wacrm Quick Setup
+              </CardTitle>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => window.location.reload()}
+              >
+                <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+                Refresh Status
+              </Button>
+            </div>
             <CardDescription className="text-muted-foreground">
-              Complete your entire setup right from this page — no terminal or
-              coding needed. Connect Supabase, run all {migrationCount} database
-              migrations automatically, and save your variables to Cloudflare in
-              one click.
+              Two quick steps to connect Supabase, create your database tables (
+              {migrationCount} migrations), and push your config to Cloudflare.
             </CardDescription>
+
+            {/* Live Worker Env Status Chips */}
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              {statusChips.map((chip) => (
+                <span
+                  key={chip.label}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                    chip.ok
+                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-500"
+                      : "border-amber-500/30 bg-amber-500/10 text-amber-500"
+                  }`}
+                >
+                  {chip.ok ? (
+                    <CheckCircle2 className="h-3 w-3" />
+                  ) : (
+                    <AlertCircle className="h-3 w-3" />
+                  )}
+                  {chip.label}
+                </span>
+              ))}
+            </div>
           </CardHeader>
+
           <CardContent className="space-y-6">
-            {/* Step 1: Supabase Credentials */}
+            {/* STEP 1: SUPABASE & DATABASE */}
             <div className="space-y-4 rounded-lg border border-border bg-muted/20 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-sm font-semibold text-foreground">
-                    1. Connect Your Supabase Project
-                  </h2>
-                  <p className="text-xs text-muted-foreground">
-                    Security keys are auto-generated for you. Paste your Supabase
-                    details once and everything stays in your browser.
-                  </p>
-                </div>
+                <h2 className="inline-flex items-center gap-2 text-sm font-semibold text-foreground">
+                  <Database className="h-4 w-4 text-primary" />
+                  1. Connect Supabase &amp; Setup Database
+                </h2>
                 <a
-                  href={`${supabaseProjectBase}/settings/api`}
+                  href="https://supabase.com/dashboard/account/tokens"
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-1 text-xs font-medium text-primary underline"
                 >
-                  Open Supabase API Settings
+                  Get Supabase Token
                   <ExternalLink className="h-3 w-3" />
                 </a>
               </div>
 
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <Label
-                    htmlFor="quick-paste"
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground"
-                  >
-                    <ClipboardPaste className="h-3.5 w-3.5 text-primary" />
-                    Quick Paste (paste any Supabase .env snippet to auto-fill)
-                  </Label>
-                  {pasteFeedback && (
-                    <span className="text-xs font-medium text-emerald-500">
-                      {pasteFeedback}
-                    </span>
-                  )}
-                </div>
-                <Textarea
-                  id="quick-paste"
-                  rows={3}
-                  value={quickPaste}
-                  onChange={(e) => handleQuickPasteChange(e.target.value)}
-                  placeholder={`NEXT_PUBLIC_SUPABASE_URL=https://xxxx.supabase.co\nNEXT_PUBLIC_SUPABASE_ANON_KEY=...\nSUPABASE_SERVICE_ROLE_KEY=...`}
-                  className="font-mono text-xs"
-                />
-              </div>
-
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label htmlFor="supabase-url" className="text-xs">
-                    Supabase Project URL (<code>NEXT_PUBLIC_SUPABASE_URL</code>)
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void discoverAndCheckSupabase();
+                }}
+                className="flex flex-col gap-2 sm:flex-row sm:items-end"
+              >
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <Label htmlFor="supabase-pat" className="text-xs">
+                    Supabase Personal Access Token (auto-fills keys &amp; runs SQL)
                   </Label>
                   <Input
-                    id="supabase-url"
-                    value={values.supabaseUrl}
-                    onChange={(e) =>
-                      setValues((v) => ({ ...v, supabaseUrl: e.target.value }))
-                    }
-                    placeholder="https://your-project.supabase.co"
+                    id="supabase-pat"
+                    type="password"
+                    value={supabaseAccessToken}
+                    onChange={(e) => setSupabaseAccessToken(e.target.value)}
+                    placeholder="sbp_xxxxxxxxxxxxxxxxxxxxxxxx"
                     className="font-mono text-xs"
                   />
                 </div>
-
-                <div className="space-y-1.5">
-                  <Label htmlFor="supabase-anon" className="text-xs">
-                    Supabase Anon Key (<code>NEXT_PUBLIC_SUPABASE_ANON_KEY</code>)
-                  </Label>
-                  <Input
-                    id="supabase-anon"
-                    type={revealValues ? "text" : "password"}
-                    value={values.supabaseAnonKey}
-                    onChange={(e) =>
-                      setValues((v) => ({ ...v, supabaseAnonKey: e.target.value }))
-                    }
-                    placeholder="eyJ... or sb_publishable_..."
-                    className="font-mono text-xs"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label htmlFor="supabase-service" className="text-xs">
-                    Service Role Key (<code>SUPABASE_SERVICE_ROLE_KEY</code>)
-                  </Label>
-                  <Input
-                    id="supabase-service"
-                    type={revealValues ? "text" : "password"}
-                    value={values.supabaseServiceRoleKey}
-                    onChange={(e) =>
-                      setValues((v) => ({
-                        ...v,
-                        supabaseServiceRoleKey: e.target.value,
-                      }))
-                    }
-                    placeholder="eyJ... or sb_secret_..."
-                    className="font-mono text-xs"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label htmlFor="meta-secret" className="text-xs">
-                    Meta App Secret (optional now — needed for WhatsApp webhooks)
-                  </Label>
-                  <Input
-                    id="meta-secret"
-                    type={revealValues ? "text" : "password"}
-                    value={values.metaAppSecret}
-                    onChange={(e) =>
-                      setValues((v) => ({ ...v, metaAppSecret: e.target.value }))
-                    }
-                    placeholder="From Meta Developers → App Settings"
-                    className="font-mono text-xs"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label htmlFor="site-url" className="text-xs">
-                    Worker Public URL (<code>NEXT_PUBLIC_SITE_URL</code>)
-                  </Label>
-                  <Input
-                    id="site-url"
-                    value={values.siteUrl}
-                    onChange={(e) =>
-                      setValues((v) => ({ ...v, siteUrl: e.target.value }))
-                    }
-                    placeholder="https://watsapp.your-subdomain.workers.dev"
-                    className="font-mono text-xs"
-                  />
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <Button
-                  type="button"
+                  type="submit"
                   size="sm"
-                  variant="ghost"
-                  onClick={() => setRevealValues((prev) => !prev)}
-                  className="h-8 px-2 text-xs text-muted-foreground"
+                  disabled={migrationChecking || migrationRunning}
                 >
-                  {revealValues ? (
-                    <>
-                      <EyeOff className="mr-1.5 h-3.5 w-3.5" />
-                      Hide values
-                    </>
+                  {migrationChecking ? (
+                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
                   ) : (
-                    <>
-                      <Eye className="mr-1.5 h-3.5 w-3.5" />
-                      Show values
-                    </>
+                    <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
                   )}
+                  Connect &amp; Check
                 </Button>
+              </form>
 
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() =>
-                    setValues((v) => ({
-                      ...v,
-                      encryptionKey: randomHex(32),
-                      cronSecret: randomHex(32),
-                    }))
-                  }
-                  className="h-8 text-xs"
-                >
-                  <KeyRound className="mr-1.5 h-3.5 w-3.5" />
-                  Regenerate Encryption &amp; Cron Keys
-                </Button>
-              </div>
-            </div>
-
-            {/* Step 2: Run Database Migrations Without Terminal */}
-            <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold text-foreground">
-                    <Database className="h-4 w-4 text-primary" />
-                    2. Setup Database Tables Automatically ({migrationCount} migrations)
-                  </h2>
-                  <p className="text-xs text-muted-foreground">
-                    Creates all tables, Row-Level Security policies, AI search, and
-                    storage buckets directly in your Supabase project.
-                  </p>
+              {/* Multi-project selector if user has more than 1 Supabase project */}
+              {projects.length > 1 && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="sb-project-select" className="text-xs">
+                    Select Supabase Project
+                  </Label>
+                  <select
+                    id="sb-project-select"
+                    value={projectRef}
+                    onChange={(e) => {
+                      const nextRef = e.target.value;
+                      setSelectedRef(nextRef);
+                      if (nextRef) void discoverAndCheckSupabase(nextRef);
+                    }}
+                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-xs"
+                  >
+                    <option value="">Choose a project...</option>
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.id}
+                        {p.region ? ` · ${p.region}` : ""})
+                      </option>
+                    ))}
+                  </select>
                 </div>
-              </div>
+              )}
 
-              <Tabs defaultValue="auto" className="w-full">
-                <TabsList className="grid w-full grid-cols-2">
-                  <TabsTrigger value="auto">
-                    One-Click Auto Migrate (Recommended)
-                  </TabsTrigger>
-                  <TabsTrigger value="sql-editor">
-                    Download / Copy SQL (No Token)
-                  </TabsTrigger>
-                </TabsList>
-
-                <TabsContent value="auto" className="space-y-3 pt-2">
-                  <div className="flex flex-wrap items-end gap-2">
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <Label htmlFor="supabase-pat" className="text-xs">
-                          Supabase Personal Access Token (<code>sbp_...</code>)
-                        </Label>
-                        <a
-                          href="https://supabase.com/dashboard/account/tokens"
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-[11px] font-medium text-primary underline"
-                        >
-                          Create Token
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
+              {/* Connected summary + Run Migrations CTA */}
+              {values.supabaseUrl && (
+                <div className="space-y-3 rounded-md border border-border bg-background p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-medium text-foreground truncate">
+                        {values.supabaseUrl}
                       </div>
-                      <Input
-                        id="supabase-pat"
-                        type={revealValues ? "text" : "password"}
-                        value={supabaseAccessToken}
-                        onChange={(e) => setSupabaseAccessToken(e.target.value)}
-                        placeholder="sbp_xxxxxxxxxxxxxxxxxxxxxxxx"
-                        className="font-mono text-xs"
-                      />
+                      <div className="text-[11px] text-muted-foreground">
+                        {values.supabaseAnonKey ? "Anon Key ready ✓" : "Anon Key missing"}{" "}
+                        ·{" "}
+                        {values.supabaseServiceRoleKey
+                          ? "Service Role ready ✓"
+                          : "Service Role missing"}
+                      </div>
                     </div>
 
                     <Button
                       type="button"
                       size="sm"
-                      variant="outline"
-                      disabled={
-                        migrationChecking ||
-                        migrationRunning ||
-                        !values.supabaseUrl.trim() ||
-                        !supabaseAccessToken.trim()
-                      }
-                      onClick={checkMigrationStatus}
-                    >
-                      {migrationChecking ? (
-                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
-                      )}
-                      Check Status
-                    </Button>
-
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={
-                        migrationRunning ||
-                        migrationChecking ||
-                        !values.supabaseUrl.trim() ||
-                        !supabaseAccessToken.trim()
-                      }
+                      disabled={migrationRunning || migrationChecking}
                       onClick={runAllMigrations}
                     >
                       {migrationRunning ? (
@@ -603,28 +513,28 @@ export function SetupGuide({
                         <Play className="mr-1.5 h-3.5 w-3.5" />
                       )}
                       {migrationState?.done
-                        ? "All Migrations Applied"
-                        : "Run Migrations Automatically"}
+                        ? "Database Ready"
+                        : `Run ${migrationState?.remainingCount ?? migrationCount} Migrations`}
                     </Button>
                   </div>
 
-                  {!values.supabaseUrl.trim() && (
-                    <p className="text-[11px] text-muted-foreground">
-                      Enter your <strong>Supabase Project URL</strong> in Step 1 first.
-                    </p>
-                  )}
-
                   {migrationState && (
-                    <div className="space-y-2 rounded-md border border-border bg-background p-3">
+                    <div className="space-y-1.5">
                       <div className="flex items-center justify-between text-xs">
-                        <span className="font-medium text-foreground">
+                        <span
+                          className={
+                            migrationState.done
+                              ? "inline-flex items-center gap-1 font-medium text-emerald-500"
+                              : "text-foreground"
+                          }
+                        >
                           {migrationState.done ? (
-                            <span className="inline-flex items-center gap-1.5 text-emerald-500">
-                              <CheckCircle2 className="h-4 w-4" />
+                            <>
+                              <CheckCircle2 className="h-3.5 w-3.5" />
                               All {migrationState.total} migrations applied!
-                            </span>
+                            </>
                           ) : (
-                            `Applied ${migrationState.appliedCount} of ${migrationState.total} migrations`
+                            `Applied ${migrationState.appliedCount} / ${migrationState.total}`
                           )}
                         </span>
                         <span className="text-muted-foreground">{progressPct}%</span>
@@ -642,21 +552,68 @@ export function SetupGuide({
                       )}
                     </div>
                   )}
+                </div>
+              )}
 
-                  {migrationError && (
-                    <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
-                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                      <span>{migrationError}</span>
-                    </div>
-                  )}
-                </TabsContent>
+              {supabaseError && (
+                <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{supabaseError}</span>
+                </div>
+              )}
 
-                <TabsContent value="sql-editor" className="space-y-3 pt-2">
-                  <p className="text-xs text-muted-foreground">
-                    Prefer not to create an access token? Download or copy the
-                    single combined SQL file, open Supabase&apos;s SQL Editor, paste
-                    it, and click <strong>Run</strong>.
-                  </p>
+              {/* Clean collapsible manual fallback */}
+              <details className="group rounded-md border border-border/70 bg-background/50 px-3 py-2 text-xs">
+                <summary className="flex cursor-pointer list-none items-center justify-between font-medium text-muted-foreground hover:text-foreground">
+                  <span>Or enter Supabase keys / download SQL manually</span>
+                  <ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" />
+                </summary>
+                <div className="mt-3 space-y-3 border-t border-border pt-3">
+                  <Textarea
+                    rows={2}
+                    placeholder="Optional: paste a Supabase .env snippet here to fill fields below..."
+                    className="font-mono text-xs"
+                    onChange={(e) => {
+                      const parsed = parseSupabaseEnvInput(e.target.value);
+                      if (Object.keys(parsed).length > 0) {
+                        setValues((prev) => ({ ...prev, ...parsed }));
+                      }
+                    }}
+                  />
+                  <div className="grid gap-2.5 sm:grid-cols-2">
+                    <Input
+                      value={values.supabaseUrl}
+                      onChange={(e) =>
+                        setValues((v) => ({ ...v, supabaseUrl: e.target.value }))
+                      }
+                      placeholder="NEXT_PUBLIC_SUPABASE_URL"
+                      className="font-mono text-xs sm:col-span-2"
+                    />
+                    <Input
+                      type="password"
+                      value={values.supabaseAnonKey}
+                      onChange={(e) =>
+                        setValues((v) => ({
+                          ...v,
+                          supabaseAnonKey: e.target.value,
+                        }))
+                      }
+                      placeholder="NEXT_PUBLIC_SUPABASE_ANON_KEY"
+                      className="font-mono text-xs"
+                    />
+                    <Input
+                      type="password"
+                      value={values.supabaseServiceRoleKey}
+                      onChange={(e) =>
+                        setValues((v) => ({
+                          ...v,
+                          supabaseServiceRoleKey: e.target.value,
+                        }))
+                      }
+                      placeholder="SUPABASE_SERVICE_ROLE_KEY"
+                      className="font-mono text-xs"
+                    />
+                  </div>
                   <div className="flex flex-wrap gap-2">
                     <Button
                       type="button"
@@ -672,201 +629,208 @@ export function SetupGuide({
                       ) : (
                         <Copy className="mr-1.5 h-3.5 w-3.5" />
                       )}
-                      {copiedId === "all-sql" ? "Copied All SQL!" : "Copy All SQL"}
+                      {copiedId === "all-sql" ? "Copied SQL!" : "Copy All SQL"}
                     </Button>
-
                     <a
                       href="/api/setup/migrations.sql"
                       download="wacrm-migrations.sql"
                       className={buttonVariants({ variant: "outline", size: "sm" })}
                     >
                       <Download className="mr-1.5 h-3.5 w-3.5" />
-                      Download wacrm-migrations.sql
+                      Download .sql
                     </a>
-
                     <a
                       href={`${supabaseProjectBase}/sql/new`}
                       target="_blank"
                       rel="noreferrer"
                       className={buttonVariants({ variant: "outline", size: "sm" })}
                     >
-                      Open Supabase SQL Editor
+                      Open SQL Editor
                       <ExternalLink className="ml-1.5 h-3.5 w-3.5" />
                     </a>
                   </div>
-                </TabsContent>
-              </Tabs>
+                </div>
+              </details>
             </div>
 
-            {/* Step 3: Save All Variables to Cloudflare (No Terminal!) */}
-            <div className="space-y-3 rounded-lg border border-primary/30 bg-primary/5 p-4">
+            {/* STEP 2: SAVE TO CLOUDFLARE */}
+            <div className="space-y-4 rounded-lg border border-primary/30 bg-primary/5 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold text-foreground">
-                    <CloudUpload className="h-4 w-4 text-primary" />
-                    3. Save All Variables to Cloudflare ({filledCount}/{entries.length}{" "}
-                    ready)
-                  </h2>
-                  <p className="text-xs text-muted-foreground">
-                    Save every variable straight to your live Cloudflare Worker in
-                    1 click, or copy/download them as a bulk <code>.env</code> file.
-                  </p>
-                </div>
-                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-                  <input
-                    type="checkbox"
-                    checked={onlyMissing}
-                    onChange={(e) => setOnlyMissing(e.target.checked)}
-                    className="h-3.5 w-3.5 accent-primary"
-                  />
-                  Missing in Worker only
-                </label>
+                <h2 className="inline-flex items-center gap-2 text-sm font-semibold text-foreground">
+                  <CloudUpload className="h-4 w-4 text-primary" />
+                  2. Save Variables to Cloudflare Worker
+                </h2>
+                <a
+                  href="https://dash.cloudflare.com/profile/api-tokens"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-primary underline"
+                >
+                  Create Workers Token
+                  <ExternalLink className="h-3 w-3" />
+                </a>
               </div>
 
-              <Tabs defaultValue="cf-auto" className="w-full">
-                <TabsList className="grid w-full grid-cols-2">
-                  <TabsTrigger value="cf-auto">
-                    One-Click Save to Cloudflare
-                  </TabsTrigger>
-                  <TabsTrigger value="cf-copy">
-                    Copy / Download Variables
-                  </TabsTrigger>
-                </TabsList>
-
-                <TabsContent value="cf-auto" className="space-y-3 pt-2">
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="space-y-1.5 sm:col-span-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <Label htmlFor="cf-token" className="text-xs">
-                          Cloudflare API Token (use the{" "}
-                          <strong>Edit Cloudflare Workers</strong> template)
-                        </Label>
-                        <a
-                          href="https://dash.cloudflare.com/profile/api-tokens"
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-[11px] font-medium text-primary underline"
-                        >
-                          Create Cloudflare Token
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
-                      </div>
-                      <Input
-                        id="cf-token"
-                        type={revealValues ? "text" : "password"}
-                        value={cfApiToken}
-                        onChange={(e) => setCfApiToken(e.target.value)}
-                        placeholder="Cloudflare API token"
-                        className="font-mono text-xs"
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <Label htmlFor="cf-worker" className="text-xs">
-                        Worker Name
-                      </Label>
-                      <Input
-                        id="cf-worker"
-                        value={cfWorkerName}
-                        onChange={(e) => setCfWorkerName(e.target.value)}
-                        placeholder="watsapp"
-                        className="font-mono text-xs"
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <Label htmlFor="cf-account" className="text-xs">
-                        Cloudflare Account ID (auto-detected if left blank)
-                      </Label>
-                      {cfAccounts.length > 1 ? (
-                        <select
-                          id="cf-account"
-                          value={cfAccountId}
-                          onChange={(e) => setCfAccountId(e.target.value)}
-                          className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 font-mono text-xs"
-                        >
-                          <option value="">Select Cloudflare account...</option>
-                          {cfAccounts.map((acc) => (
-                            <option key={acc.id} value={acc.id}>
-                              {acc.name} ({acc.id.slice(0, 8)}…)
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <Input
-                          id="cf-account"
-                          value={cfAccountId}
-                          onChange={(e) => setCfAccountId(e.target.value)}
-                          placeholder="Auto-detected from token"
-                          className="font-mono text-xs"
-                        />
-                      )}
-                    </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void saveToCloudflare();
+                }}
+                className="space-y-3"
+              >
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  <div className="space-y-1 sm:col-span-2">
+                    <Label htmlFor="cf-token" className="text-xs">
+                      Cloudflare API Token (use{" "}
+                      <strong>Edit Cloudflare Workers</strong> template)
+                    </Label>
+                    <Input
+                      id="cf-token"
+                      type="password"
+                      value={cfApiToken}
+                      onChange={(e) => setCfApiToken(e.target.value)}
+                      placeholder="Paste Cloudflare API Token"
+                      className="font-mono text-xs"
+                    />
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={
-                        cfSaving ||
-                        !cfApiToken.trim() ||
-                        Object.keys(readySecretsMap).length === 0 ||
-                        !supabaseReady
-                      }
-                      onClick={saveToCloudflare}
-                    >
-                      {cfSaving ? (
-                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <CloudUpload className="mr-1.5 h-3.5 w-3.5" />
-                      )}
-                      Save All Variables to Cloudflare
-                    </Button>
+                  <div className="space-y-1">
+                    <Label htmlFor="cf-worker" className="text-xs">
+                      Worker Name
+                    </Label>
+                    <Input
+                      id="cf-worker"
+                      value={cfWorkerName}
+                      onChange={(e) => setCfWorkerName(e.target.value)}
+                      placeholder="watsapp"
+                      className="font-mono text-xs"
+                    />
+                  </div>
 
-                    {!supabaseReady && (
-                      <span className="text-[11px] text-muted-foreground">
-                        Fill Supabase URL &amp; Anon Key in Step 1 first.
-                      </span>
+                  <div className="space-y-1">
+                    <Label htmlFor="cf-account" className="text-xs">
+                      Account ID (auto-detected)
+                    </Label>
+                    {cfAccounts.length > 1 ? (
+                      <select
+                        id="cf-account"
+                        value={cfAccountId}
+                        onChange={(e) => setCfAccountId(e.target.value)}
+                        className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 font-mono text-xs"
+                      >
+                        <option value="">Select account...</option>
+                        {cfAccounts.map((acc) => (
+                          <option key={acc.id} value={acc.id}>
+                            {acc.name} ({acc.id.slice(0, 8)}…)
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <Input
+                        id="cf-account"
+                        value={cfAccountId}
+                        onChange={(e) => setCfAccountId(e.target.value)}
+                        placeholder="Optional — auto-detected"
+                        className="font-mono text-xs"
+                      />
                     )}
                   </div>
+                </div>
 
-                  {cfError && (
-                    <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
-                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                      <span>{cfError}</span>
-                    </div>
+                <Button type="submit" size="sm" disabled={cfSaving}>
+                  {cfSaving ? (
+                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <CloudUpload className="mr-1.5 h-3.5 w-3.5" />
                   )}
+                  Save All Variables to Cloudflare
+                </Button>
+              </form>
 
-                  {cfSavedKeys && (
-                    <div className="space-y-2 rounded-md border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs">
-                      <p className="inline-flex items-center gap-1.5 font-medium text-emerald-500">
-                        <CheckCircle2 className="h-4 w-4" />
-                        Saved {cfSavedKeys.length} variables to Worker{" "}
-                        <code>{cfWorkerName}</code>!
-                      </p>
-                      <p className="text-muted-foreground">
-                        Make sure Step 4 (Supabase Auth URLs) is saved, then click
-                        below to open login.
-                      </p>
+              {cfError && (
+                <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{cfError}</span>
+                </div>
+              )}
+
+              {cfSavedKeys && (
+                <div className="space-y-2.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs">
+                  <p className="inline-flex items-center gap-1.5 font-medium text-emerald-500">
+                    <CheckCircle2 className="h-4 w-4" />
+                    Saved {cfSavedKeys.length} variables to Worker{" "}
+                    <code>{cfWorkerName}</code>!
+                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-background px-2.5 py-2">
+                    <span className="text-[11px] text-muted-foreground">
+                      Supabase Auth Redirect URL:{" "}
+                      <code className="text-foreground">
+                        {values.siteUrl ? `${values.siteUrl}/**` : "https://<worker>/**"}
+                      </code>
+                    </span>
+                    <div className="flex gap-1.5">
                       <Button
                         type="button"
                         size="sm"
-                        onClick={() => {
-                          window.location.href = "/login";
-                        }}
+                        variant="ghost"
+                        className="h-7 px-2 text-xs"
+                        onClick={() =>
+                          copyText("auth-redir", `${values.siteUrl}/**`)
+                        }
                       >
-                        Open Login Page
+                        {copiedId === "auth-redir" ? "Copied!" : "Copy URL"}
                       </Button>
+                      <a
+                        href={`${supabaseProjectBase}/auth/url-configuration`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className={buttonVariants({
+                          variant: "outline",
+                          size: "sm",
+                        })}
+                      >
+                        Auth Settings
+                        <ExternalLink className="ml-1 h-3 w-3" />
+                      </a>
                     </div>
-                  )}
-                </TabsContent>
+                  </div>
+                  <a href="/login" className={buttonVariants()}>
+                    Open Login Page
+                  </a>
+                </div>
+              )}
 
-                <TabsContent value="cf-copy" className="space-y-3 pt-2">
+              {/* Clean collapsible .env copy fallback */}
+              <details className="group rounded-md border border-border/70 bg-background/50 px-3 py-2 text-xs">
+                <summary className="flex cursor-pointer list-none items-center justify-between font-medium text-muted-foreground hover:text-foreground">
+                  <span>Or copy / download .env manually (includes optional Meta secret)</span>
+                  <ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" />
+                </summary>
+                <div className="mt-3 space-y-2.5 border-t border-border pt-3">
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <Input
+                      type="password"
+                      value={values.metaAppSecret}
+                      onChange={(e) =>
+                        setValues((v) => ({ ...v, metaAppSecret: e.target.value }))
+                      }
+                      placeholder="Optional: META_APP_SECRET"
+                      className="font-mono text-xs"
+                    />
+                    <Input
+                      value={values.siteUrl}
+                      onChange={(e) =>
+                        setValues((v) => ({ ...v, siteUrl: e.target.value }))
+                      }
+                      placeholder="NEXT_PUBLIC_SITE_URL"
+                      className="font-mono text-xs"
+                    />
+                  </div>
                   <div className="flex flex-wrap gap-2">
                     <Button
                       type="button"
                       size="sm"
+                      variant="secondary"
                       onClick={() => copyText("bulk-dotenv", dotEnvContent)}
                       disabled={!dotEnvContent}
                     >
@@ -878,15 +842,14 @@ export function SetupGuide({
                       ) : (
                         <>
                           <Copy className="mr-1.5 h-3.5 w-3.5" />
-                          Copy .env (All at Once)
+                          Copy .env
                         </>
                       )}
                     </Button>
-
                     <Button
                       type="button"
                       size="sm"
-                      variant="secondary"
+                      variant="outline"
                       onClick={() =>
                         downloadTextFile(
                           "wacrm-cloudflare.env",
@@ -900,177 +863,11 @@ export function SetupGuide({
                       Download .env
                     </Button>
                   </div>
-
-                  <pre className="max-h-40 overflow-auto rounded-md border border-border bg-background p-3 font-mono text-[11px] leading-relaxed text-foreground">
-                    {dotEnvContent || "# All variables are already configured."}
+                  <pre className="max-h-36 overflow-auto rounded border border-border bg-background p-2.5 font-mono text-[11px] leading-relaxed text-foreground">
+                    {dotEnvContent}
                   </pre>
-
-                  <div className="space-y-2 pt-1">
-                    {entries.map((entry) => (
-                      <div
-                        key={entry.key}
-                        className="flex flex-col gap-2 rounded-lg border border-border bg-background/80 px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <code className="text-xs font-semibold text-foreground">
-                              {entry.key}
-                            </code>
-                            {entry.presentInWorker ? (
-                              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-500">
-                                <CheckCircle2 className="h-3.5 w-3.5" />
-                                Set
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-500">
-                                <AlertCircle className="h-3.5 w-3.5" />
-                                Missing
-                              </span>
-                            )}
-                            {!entry.required && (
-                              <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                                optional
-                              </span>
-                            )}
-                          </div>
-                          <p className="mt-0.5 text-[11px] text-muted-foreground">
-                            {entry.description}
-                          </p>
-                        </div>
-
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            className="h-7 px-2.5 text-[11px]"
-                            onClick={() => copyText(`name:${entry.key}`, entry.key)}
-                          >
-                            {copiedId === `name:${entry.key}` ? (
-                              <>
-                                <Check className="mr-1 h-3 w-3 text-emerald-500" />
-                                Name Copied
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="mr-1 h-3 w-3" />
-                                Copy Name
-                              </>
-                            )}
-                          </Button>
-
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="secondary"
-                            disabled={!entry.value}
-                            className="h-7 px-2.5 text-[11px]"
-                            onClick={() => copyText(`val:${entry.key}`, entry.value)}
-                          >
-                            {copiedId === `val:${entry.key}` ? (
-                              <>
-                                <Check className="mr-1 h-3 w-3 text-emerald-500" />
-                                Value Copied
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="mr-1 h-3 w-3" />
-                                Copy Value
-                              </>
-                            )}
-                          </Button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </TabsContent>
-              </Tabs>
-            </div>
-
-            {/* Step 4: Supabase Auth Redirect URLs */}
-            <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-4 text-xs text-muted-foreground">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="font-semibold text-foreground">
-                  4. Set Supabase Auth Redirect URLs &amp; Launch
-                </p>
-                <a
-                  href={`${supabaseProjectBase}/auth/url-configuration`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-xs font-medium text-primary underline"
-                >
-                  Open Supabase Auth URL Settings
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-              </div>
-
-              <div className="grid gap-2 sm:grid-cols-2">
-                <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2">
-                  <div className="min-w-0">
-                    <div className="text-[10px] uppercase text-muted-foreground">
-                      Site URL
-                    </div>
-                    <code className="block truncate text-[11px] text-foreground">
-                      {values.siteUrl || "https://<your-worker-url>"}
-                    </code>
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="h-7 shrink-0 px-2 text-xs"
-                    disabled={!values.siteUrl}
-                    onClick={() => copyText("auth-site", values.siteUrl)}
-                  >
-                    {copiedId === "auth-site" ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-500" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                  </Button>
                 </div>
-
-                <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2">
-                  <div className="min-w-0">
-                    <div className="text-[10px] uppercase text-muted-foreground">
-                      Redirect URL
-                    </div>
-                    <code className="block truncate text-[11px] text-foreground">
-                      {(values.siteUrl || "https://<your-worker-url>") + "/**"}
-                    </code>
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="h-7 shrink-0 px-2 text-xs"
-                    disabled={!values.siteUrl}
-                    onClick={() =>
-                      copyText("auth-redir", `${values.siteUrl}/**`)
-                    }
-                  >
-                    {copiedId === "auth-redir" ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-500" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                  </Button>
-                </div>
-              </div>
-
-              <div className="pt-1">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    window.location.href = "/login";
-                  }}
-                >
-                  <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
-                  Reload &amp; Open App
-                </Button>
-              </div>
+              </details>
             </div>
           </CardContent>
         </Card>

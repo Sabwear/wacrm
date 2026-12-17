@@ -169,4 +169,29 @@ describe("middleware — setup fallback when Supabase env vars are missing", () 
     expect(res.status).toBe(307);
     expect(new URL(res.headers.get("location")!).pathname).toBe("/login");
   });
+
+  it("detects Supabase env vars from Cloudflare runtime context when process.env is unset", async () => {
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    mockUser = null;
+
+    const sym = Symbol.for("__cloudflare-context__");
+    const store = globalThis as Record<symbol, unknown>;
+    const prevCtx = store[sym];
+    store[sym] = {
+      env: {
+        NEXT_PUBLIC_SUPABASE_URL: "https://cf-runtime.supabase.co",
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: "cf-runtime-anon-key",
+      },
+    };
+
+    try {
+      const res = await middleware(new NextRequest("https://app.test/setup"));
+      expect(res.status).toBe(307);
+      expect(new URL(res.headers.get("location")!).pathname).toBe("/login");
+    } finally {
+      if (prevCtx === undefined) delete store[sym];
+      else store[sym] = prevCtx;
+    }
+  });
 });

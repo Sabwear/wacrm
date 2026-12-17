@@ -2,8 +2,28 @@ import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 
 export async function middleware(request: NextRequest) {
-  const supabaseUrl = process.env['NEXT_PUBLIC_SUPABASE_URL']?.trim()
-  const supabaseAnonKey = process.env['NEXT_PUBLIC_SUPABASE_ANON_KEY']?.trim()
+  const cfEnv = (
+    globalThis as Record<
+      symbol,
+      { env?: Record<string, unknown> } | undefined
+    >
+  )[Symbol.for("__cloudflare-context__")]?.env
+  const readEnv = (dotValue: string | undefined, key: string) => {
+    if (dotValue?.trim()) return dotValue.trim()
+    const cfVal = cfEnv?.[key]
+    if (typeof cfVal === 'string' && cfVal.trim()) return cfVal.trim()
+    const procVal = process.env[key]
+    return typeof procVal === 'string' ? procVal.trim() : ''
+  }
+
+  const supabaseUrl = readEnv(
+    process.env.NEXT_PUBLIC_SUPABASE_URL,
+    'NEXT_PUBLIC_SUPABASE_URL'
+  )
+  const supabaseAnonKey = readEnv(
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+    'NEXT_PUBLIC_SUPABASE_ANON_KEY'
+  )
   const pathname = request.nextUrl.pathname
 
   if (!supabaseUrl || !supabaseAnonKey) {

@@ -5,9 +5,23 @@ import { BUNDLED_MIGRATIONS } from "@/lib/setup/migrations.generated";
 
 interface MigrateRequestBody {
   supabaseUrl?: unknown;
+  projectRef?: unknown;
   accessToken?: unknown;
   action?: unknown;
   batchSize?: unknown;
+}
+
+interface SupabaseProjectItem {
+  id?: string;
+  name?: string;
+  region?: string;
+  status?: string;
+}
+
+interface SupabaseApiKeyItem {
+  name?: string;
+  api_key?: string;
+  type?: string;
 }
 
 class SupabaseApiError extends Error {
@@ -19,22 +33,18 @@ class SupabaseApiError extends Error {
   }
 }
 
-async function runSupabaseQuery(
-  projectRef: string,
+async function supabaseManagementFetch<T>(
+  path: string,
   accessToken: string,
-  query: string,
-): Promise<unknown> {
-  const res = await fetch(
-    `https://api.supabase.com/v1/projects/${encodeURIComponent(projectRef)}/database/query`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ query }),
+  init?: RequestInit,
+): Promise<T> {
+  const res = await fetch(`https://api.supabase.com/v1${path}`, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      ...(init?.headers ?? {}),
     },
-  );
+  });
 
   const rawText = await res.text();
   let parsed: unknown = null;
@@ -47,13 +57,13 @@ async function runSupabaseQuery(
   if (!res.ok) {
     if (res.status === 401 || res.status === 403) {
       throw new SupabaseApiError(
-        "Invalid or unauthorized Supabase Access Token. Create a Personal Access Token at supabase.com/dashboard/account/tokens.",
+        "Invalid or unauthorized Supabase Personal Access Token. Create one at supabase.com/dashboard/account/tokens.",
         res.status,
       );
     }
     if (res.status === 404) {
       throw new SupabaseApiError(
-        `Supabase project "${projectRef}" was not found for this access token.`,
+        "Supabase project was not found for this access token.",
         404,
       );
     }
@@ -69,7 +79,23 @@ async function runSupabaseQuery(
     throw new SupabaseApiError(msg, res.status >= 400 ? res.status : 500);
   }
 
-  return parsed;
+  return parsed as T;
+}
+
+async function runSupabaseQuery(
+  projectRef: string,
+  accessToken: string,
+  query: string,
+): Promise<unknown> {
+  return supabaseManagementFetch(
+    `/projects/${encodeURIComponent(projectRef)}/database/query`,
+    accessToken,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query }),
+    },
+  );
 }
 
 function escapeSqlLiteral(val: string): string {
@@ -113,6 +139,45 @@ CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations (
   return applied;
 }
 
+function buildStatusSummary(appliedSet: Set<string>) {
+  const total = BUNDLED_MIGRATIONS.length;
+  const pending = BUNDLED_MIGRATIONS.filter((m) => !appliedSet.has(m.version));
+  const appliedCount = total - pending.length;
+  return {
+    total,
+    appliedCount,
+    remainingCount: pending.length,
+    done: pending.length === 0,
+    nextFilename: pending[0]?.filename ?? null,
+    pending,
+  };
+}
+
+async function fetchProjectApiKeys(projectRef: string, accessToken: string) {
+  try {
+    const keys = await supabaseManagementFetch<SupabaseApiKeyItem[]>(
+      `/projects/${encodeURIComponent(projectRef)}/api-keys?reveal=true`,
+      accessToken,
+    );
+    if (!Array.isArray(keys)) return { anonKey: "", serviceRoleKey: "" };
+    let anonKey = "";
+    let serviceRoleKey = "";
+    for (const item of keys) {
+      if (typeof item?.api_key !== "string" || !item.api_key.trim()) continue;
+      const name = (item.name ?? "").toLowerCase();
+      if (!anonKey && (name === "anon" || name === "publishable")) {
+        anonKey = item.api_key.trim();
+      }
+      if (!serviceRoleKey && (name === "service_role" || name === "secret")) {
+        serviceRoleKey = item.api_key.trim();
+      }
+    }
+    return { anonKey, serviceRoleKey };
+  } catch {
+    return { anonKey: "", serviceRoleKey: "" };
+  }
+}
+
 export async function POST(req: Request) {
   await connection();
 
@@ -132,63 +197,121 @@ export async function POST(req: Request) {
 
   const supabaseUrl =
     typeof body.supabaseUrl === "string" ? body.supabaseUrl.trim() : "";
+  const explicitRef =
+    typeof body.projectRef === "string" ? body.projectRef.trim() : "";
   const accessToken =
     typeof body.accessToken === "string" ? body.accessToken.trim() : "";
-  const action = body.action === "apply-next" ? "apply-next" : "status";
+  const action =
+    body.action === "apply-next"
+      ? "apply-next"
+      : body.action === "discover"
+        ? "discover"
+        : "status";
   const rawBatch =
     typeof body.batchSize === "number" && Number.isFinite(body.batchSize)
       ? Math.trunc(body.batchSize)
       : 5;
   const batchSize = Math.min(Math.max(rawBatch, 1), 10);
 
-  const projectRef = extractSupabaseProjectRef(supabaseUrl);
-  if (!projectRef || !/^[a-z0-9-]+$/i.test(projectRef)) {
-    return NextResponse.json(
-      {
-        error:
-          "Enter a valid Supabase Project URL (for example https://your-project.supabase.co).",
-      },
-      { status: 400 },
-    );
-  }
-
   if (!accessToken) {
     return NextResponse.json(
       {
-        error:
-          "Supabase Access Token is required to run migrations automatically.",
+        error: "Paste your Supabase Personal Access Token (sbp_...) first.",
       },
       { status: 400 },
     );
   }
 
-  try {
-    const appliedSet = await ensureAndListAppliedVersions(
-      projectRef,
-      accessToken,
-    );
-    const total = BUNDLED_MIGRATIONS.length;
+  const parsedRef =
+    (explicitRef && /^[a-z0-9-]+$/i.test(explicitRef) ? explicitRef : null) ||
+    extractSupabaseProjectRef(supabaseUrl);
 
-    if (action === "status") {
-      const pending = BUNDLED_MIGRATIONS.filter(
-        (m) => !appliedSet.has(m.version),
+  try {
+    if (action === "discover") {
+      const rawProjects = await supabaseManagementFetch<SupabaseProjectItem[]>(
+        "/projects",
+        accessToken,
       );
-      const appliedCount = total - pending.length;
+      const projects = Array.isArray(rawProjects)
+        ? rawProjects
+            .filter((p) => typeof p?.id === "string" && typeof p?.name === "string")
+            .map((p) => ({
+              id: p.id as string,
+              name: p.name as string,
+              region: typeof p.region === "string" ? p.region : "",
+              status: typeof p.status === "string" ? p.status : "",
+            }))
+        : [];
+
+      const targetRef =
+        (parsedRef && projects.some((p) => p.id === parsedRef)
+          ? parsedRef
+          : null) || (projects.length === 1 ? projects[0].id : null);
+
+      if (!targetRef) {
+        return NextResponse.json({
+          ok: true,
+          projects,
+          selectedProject: null,
+          migrationStatus: null,
+        });
+      }
+
+      const [keys, appliedSet] = await Promise.all([
+        fetchProjectApiKeys(targetRef, accessToken),
+        ensureAndListAppliedVersions(targetRef, accessToken),
+      ]);
+      const summary = buildStatusSummary(appliedSet);
+
       return NextResponse.json({
         ok: true,
-        projectRef,
-        total,
-        appliedCount,
-        remainingCount: pending.length,
-        done: pending.length === 0,
-        nextFilename: pending[0]?.filename ?? null,
+        projects,
+        selectedProject: {
+          ref: targetRef,
+          supabaseUrl: `https://${targetRef}.supabase.co`,
+          anonKey: keys.anonKey,
+          serviceRoleKey: keys.serviceRoleKey,
+        },
+        migrationStatus: {
+          total: summary.total,
+          appliedCount: summary.appliedCount,
+          remainingCount: summary.remainingCount,
+          done: summary.done,
+          nextFilename: summary.nextFilename,
+        },
       });
     }
 
-    const pending = BUNDLED_MIGRATIONS.filter(
-      (m) => !appliedSet.has(m.version),
+    if (!parsedRef || !/^[a-z0-9-]+$/i.test(parsedRef)) {
+      return NextResponse.json(
+        {
+          error:
+            "Select a Supabase project or enter a valid Project URL (https://<ref>.supabase.co).",
+        },
+        { status: 400 },
+      );
+    }
+
+    const appliedSet = await ensureAndListAppliedVersions(
+      parsedRef,
+      accessToken,
     );
-    const batch = pending.slice(0, batchSize);
+
+    if (action === "status") {
+      const summary = buildStatusSummary(appliedSet);
+      return NextResponse.json({
+        ok: true,
+        projectRef: parsedRef,
+        total: summary.total,
+        appliedCount: summary.appliedCount,
+        remainingCount: summary.remainingCount,
+        done: summary.done,
+        nextFilename: summary.nextFilename,
+      });
+    }
+
+    const initialSummary = buildStatusSummary(appliedSet);
+    const batch = initialSummary.pending.slice(0, batchSize);
     const appliedNow: string[] = [];
 
     for (const migration of batch) {
@@ -200,44 +323,38 @@ ON CONFLICT (version) DO NOTHING;
 COMMIT;`;
 
       try {
-        await runSupabaseQuery(projectRef, accessToken, wrappedSql);
+        await runSupabaseQuery(parsedRef, accessToken, wrappedSql);
         appliedSet.add(migration.version);
         appliedNow.push(migration.filename);
       } catch (err) {
         const message =
           err instanceof Error ? err.message : "Migration execution failed.";
-        const appliedCount = BUNDLED_MIGRATIONS.filter((m) =>
-          appliedSet.has(m.version),
-        ).length;
+        const afterErr = buildStatusSummary(appliedSet);
         return NextResponse.json(
           {
             ok: false,
             error: `Failed on ${migration.filename}: ${message}`,
             failedFilename: migration.filename,
             appliedNow,
-            total,
-            appliedCount,
-            remainingCount: total - appliedCount,
+            total: afterErr.total,
+            appliedCount: afterErr.appliedCount,
+            remainingCount: afterErr.remainingCount,
           },
           { status: err instanceof SupabaseApiError ? err.status : 422 },
         );
       }
     }
 
-    const remaining = BUNDLED_MIGRATIONS.filter(
-      (m) => !appliedSet.has(m.version),
-    );
-    const appliedCount = total - remaining.length;
-
+    const finalSummary = buildStatusSummary(appliedSet);
     return NextResponse.json({
       ok: true,
-      projectRef,
+      projectRef: parsedRef,
       appliedNow,
-      total,
-      appliedCount,
-      remainingCount: remaining.length,
-      done: remaining.length === 0,
-      nextFilename: remaining[0]?.filename ?? null,
+      total: finalSummary.total,
+      appliedCount: finalSummary.appliedCount,
+      remainingCount: finalSummary.remainingCount,
+      done: finalSummary.done,
+      nextFilename: finalSummary.nextFilename,
     });
   } catch (err) {
     const status = err instanceof SupabaseApiError ? err.status : 500;

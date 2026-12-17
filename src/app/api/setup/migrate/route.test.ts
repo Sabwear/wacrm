@@ -134,4 +134,60 @@ describe("POST /api/setup/migrate", () => {
       "INSERT INTO supabase_migrations.schema_migrations",
     );
   });
+
+  it("discovers Supabase projects, fetches API keys, and reports migration status from token alone", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify([{ id: "projabc", name: "My CRM", region: "eu-west-1" }]),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify([
+            { name: "anon", api_key: "anon-secret-val" },
+            { name: "service_role", api_key: "srv-secret-val" },
+          ]),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(new Response("[]", { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([{ version: "001" }]), { status: 200 }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { POST } = await import("./route");
+    const res = await POST(
+      new Request("https://app.test/api/setup/migrate", {
+        method: "POST",
+        body: JSON.stringify({
+          accessToken: "sbp_token",
+          action: "discover",
+        }),
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json).toEqual({
+      ok: true,
+      projects: [{ id: "projabc", name: "My CRM", region: "eu-west-1", status: "" }],
+      selectedProject: {
+        ref: "projabc",
+        supabaseUrl: "https://projabc.supabase.co",
+        anonKey: "anon-secret-val",
+        serviceRoleKey: "srv-secret-val",
+      },
+      migrationStatus: {
+        total: 2,
+        appliedCount: 1,
+        remainingCount: 1,
+        done: false,
+        nextFilename: "002_second.sql",
+      },
+    });
+  });
 });
