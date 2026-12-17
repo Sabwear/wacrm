@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { getPhoneNumberHealth } from '@/lib/whatsapp/meta-api'
+import { isBridgeMode, isBridgeOnline } from '@/lib/whatsapp/bridge'
 import {
   parseMessagingLimit,
   parseQualityRating,
@@ -30,12 +31,22 @@ export async function GET() {
 
     const { data: config } = await supabase
       .from('whatsapp_config')
-      .select('phone_number_id, access_token, status')
+      .select('phone_number_id, access_token, status, connection_mode, bridge_label, bridge_last_seen_at')
       .eq('account_id', accountId)
       .maybeSingle()
 
     if (!config || config.status !== 'connected' || !config.phone_number_id) {
       return reply({ state: 'disconnected', ...EMPTY })
+    }
+
+    if (isBridgeMode(config)) {
+      const bridgeState = isBridgeOnline(config.bridge_last_seen_at)
+      return reply({
+        state: 'connected',
+        displayPhoneNumber: config.bridge_label?.trim() || 'Bot Bridge',
+        quality: bridgeState === 'online' ? 'GREEN' : 'UNKNOWN',
+        limit: null,
+      })
     }
 
     try {

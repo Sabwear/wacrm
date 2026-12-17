@@ -252,13 +252,16 @@ export async function planBroadcastResume(
     );
   }
 
+  const bridgeMode = config.connection_mode === 'bridge';
+
   const plan: BroadcastPlan = {
     broadcastId,
     accountId,
     templateName: broadcast.template_name,
     templateLanguage: resolvedTemplate.language,
     phoneNumberId: config.phone_number_id,
-    accessToken: decrypt(config.access_token),
+    accessToken: bridgeMode ? '' : decrypt(config.access_token),
+    bridgeConfig: bridgeMode ? config : null,
     templateRow: resolvedTemplate.row,
     planned: slice.map((row) => ({
       recipientRowId: row.id,

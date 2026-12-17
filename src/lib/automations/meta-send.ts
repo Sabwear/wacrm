@@ -1,4 +1,5 @@
 import { sendTextMessage, sendTemplateMessage } from '@/lib/whatsapp/meta-api'
+import { dispatchBridgeSend, isBridgeMode } from '@/lib/whatsapp/bridge'
 import type { InteractiveMessagePayload } from '@/lib/whatsapp/interactive'
 import {
   engineSendInteractiveButtons,
@@ -126,7 +127,8 @@ async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: str
     throw new Error(t('send.notConfigured'))
   }
 
-  const accessToken = decrypt(config.access_token)
+  const bridgeMode = isBridgeMode(config)
+  const accessToken = bridgeMode ? '' : decrypt(config.access_token)
 
   // Local template row. A missing row is fine: the send still goes
   // out, we just can't reconstruct the text the customer saw.
@@ -143,6 +145,32 @@ async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: str
       : null
 
   const attempt = async (phone: string): Promise<string> => {
+    if (bridgeMode) {
+      if (input.kind === 'template') {
+        const r = await dispatchBridgeSend({
+          db,
+          accountId: input.accountId,
+          config,
+          to: phone,
+          messageType: 'template',
+          templateName: input.templateName,
+          templateLanguage: input.language,
+          templateRow,
+          templateParams: input.params,
+        })
+        return r.messageId
+      }
+      const r = await dispatchBridgeSend({
+        db,
+        accountId: input.accountId,
+        config,
+        to: phone,
+        messageType: 'text',
+        text: input.text,
+      })
+      return r.messageId
+    }
+
     if (input.kind === 'template') {
       const r = await sendTemplateMessage({
         phoneNumberId: config.phone_number_id,

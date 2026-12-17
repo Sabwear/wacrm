@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { sendReactionMessage } from '@/lib/whatsapp/meta-api';
+import { dispatchBridgeSend, isBridgeMode } from '@/lib/whatsapp/bridge';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { resolveContactSendTarget } from '@/lib/whatsapp/wa-identity';
 import {
@@ -13,6 +14,7 @@ import {
   removeBusinessReaction,
   setBusinessReaction,
 } from '@/lib/inbox/business-reaction';
+import { supabaseAdmin } from '@/lib/flows/admin-client';
 
 const t = getT('Api');
 
@@ -21,16 +23,12 @@ const t = getT('Api');
  *
  * Body: { message_id: <internal UUID>, emoji: <single emoji or "" to remove> }
  *
- * Sends the reaction to Meta and mirrors it into `message_reactions`
+ * Sends the reaction to Meta (or Bridge) and mirrors it into `message_reactions`
  * (delete on empty emoji). Customer-side reactions are handled by the
  * webhook — this route only writes `actor_type = 'agent'` rows.
  */
 export async function POST(request: Request) {
   try {
-    // Reacting is a write operation (`canSendMessages`), and it pushes the
-    // reaction to Meta before mirroring it locally — so, as on /send, a
-    // missing role check let a read-only viewer put a visible reaction on
-    // the customer's message even though RLS blocked the local mirror.
     const { supabase, accountId, userId } = await requireRole('agent');
 
     const limit = checkRateLimit(`react:${userId}`, RATE_LIMITS.react);
@@ -63,8 +61,6 @@ export async function POST(request: Request) {
     }
 
     if (!targetMessage.message_id) {
-      // No Meta ID yet — usually a sending/failed agent message. We can't
-      // tell Meta to react to a message it never received.
       return NextResponse.json(
         { error: t('react.notSent') },
         { status: 400 },
@@ -88,8 +84,6 @@ export async function POST(request: Request) {
     const contact = Array.isArray(conversation.contact)
       ? conversation.contact[0]
       : conversation.contact;
-    // Phone number, or the business-scoped user ID for a contact Meta
-    // never gave us a number for (issue #519).
     const sendTarget = resolveContactSendTarget(contact);
     if (!sendTarget) {
       return NextResponse.json(
@@ -101,7 +95,7 @@ export async function POST(request: Request) {
     // WhatsApp config + access token. Account-scoped post-multi-user.
     const { data: config, error: configError } = await supabase
       .from('whatsapp_config')
-      .select('phone_number_id, access_token')
+      .select('*')
       .eq('account_id', accountId)
       .single();
 
@@ -112,20 +106,33 @@ export async function POST(request: Request) {
       );
     }
 
-    const accessToken = decrypt(config.access_token);
+    const bridgeMode = isBridgeMode(config);
+    const accessToken = bridgeMode ? '' : decrypt(config.access_token);
 
     try {
-      await sendReactionMessage({
-        phoneNumberId: config.phone_number_id,
-        accessToken,
-        to: sendTarget.target,
-        targetMessageId: targetMessage.message_id,
-        emoji,
-      });
+      if (bridgeMode) {
+        await dispatchBridgeSend({
+          db: supabaseAdmin(),
+          accountId,
+          config,
+          to: sendTarget.target,
+          messageType: 'reaction',
+          targetMessageId: targetMessage.message_id,
+          emoji,
+        });
+      } else {
+        await sendReactionMessage({
+          phoneNumberId: config.phone_number_id,
+          accessToken,
+          to: sendTarget.target,
+          targetMessageId: targetMessage.message_id,
+          emoji,
+        });
+      }
     } catch (err) {
       const message =
         err instanceof Error ? err.message : t('react.unknownMetaError');
-      console.error('[whatsapp/react] Meta send failed:', message);
+      console.error('[whatsapp/react] Send failed:', message);
       return NextResponse.json(
         { error: t('react.metaError', { message }) },
         { status: 502 },

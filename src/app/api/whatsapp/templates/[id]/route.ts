@@ -143,7 +143,11 @@ export async function PATCH(request: Request, context: TemplateIdContext) {
       )
     }
 
-    if (!isDryRun()) {
+    const isBridgeLocalTemplate =
+      typeof existing.meta_template_id === 'string' &&
+      existing.meta_template_id.startsWith('bridge-local-')
+
+    if (!isDryRun() && !isBridgeLocalTemplate) {
       const { data: config, error: configError } = await supabase
         .from('whatsapp_config')
         .select('*')
@@ -155,49 +159,48 @@ export async function PATCH(request: Request, context: TemplateIdContext) {
           { status: 400 },
         )
       }
-      const accessToken = decrypt(config.access_token)
+      if (config.connection_mode !== 'bridge') {
+        const accessToken = decrypt(config.access_token)
 
-      // Media headers (image/video/document) need a fresh Resumable-Upload
-      // handle on every edit (Meta replaces components wholesale). Derive
-      // from header_media_url.
-      try {
-        await ensureMediaHeaderHandle(payload, accessToken, accountId)
-      } catch (e) {
-        return NextResponse.json(
-          { error: e instanceof Error ? e.message : t('templates.headerUploadFailed') },
-          { status: 400 },
-        )
-      }
+        try {
+          await ensureMediaHeaderHandle(payload, accessToken, accountId)
+        } catch (e) {
+          return NextResponse.json(
+            { error: e instanceof Error ? e.message : t('templates.headerUploadFailed') },
+            { status: 400 },
+          )
+        }
 
-      const metaPayload = buildMetaTemplatePayload(payload)
-      try {
-        await editMessageTemplate({
-          metaTemplateId: existing.meta_template_id,
-          accessToken,
-          components: metaPayload.components,
-          category: categoryChanged ? metaPayload.category : undefined,
-        })
-      } catch (e) {
-        const message = e instanceof Error ? e.message : t('templates.metaEditFailed')
-        await supabase
-          .from('message_templates')
-          .update({
-            submission_error: message,
-            last_submitted_at: new Date().toISOString(),
+        const metaPayload = buildMetaTemplatePayload(payload)
+        try {
+          await editMessageTemplate({
+            metaTemplateId: existing.meta_template_id,
+            accessToken,
+            components: metaPayload.components,
+            category: categoryChanged ? metaPayload.category : undefined,
           })
-          .eq('id', id)
-          .eq('account_id', accountId)
-        return NextResponse.json({ error: message }, { status: 502 })
+        } catch (e) {
+          const message = e instanceof Error ? e.message : t('templates.metaEditFailed')
+          await supabase
+            .from('message_templates')
+            .update({
+              submission_error: message,
+              last_submitted_at: new Date().toISOString(),
+            })
+            .eq('id', id)
+            .eq('account_id', accountId)
+          return NextResponse.json({ error: message }, { status: 502 })
+        }
       }
     }
 
-    // Meta accepted the edit — status flips back to PENDING for review.
+    // Meta accepted the edit (or bridge-local updated) — keep APPROVED for bridge-local.
     const { data: row, error: updErr } = await supabase
       .from('message_templates')
       .update({
         category: payload.category,
         ...templatePayloadColumns(payload),
-        status: 'PENDING',
+        status: isBridgeLocalTemplate ? 'APPROVED' : 'PENDING',
         submission_error: null,
         rejection_reason: null,
         last_submitted_at: new Date().toISOString(),
@@ -256,7 +259,11 @@ export async function DELETE(_request: Request, context: TemplateIdContext) {
       return NextResponse.json({ error: t('templates.notFound') }, { status: 404 })
     }
 
-    if (existing.meta_template_id && !isDryRun()) {
+    const isBridgeLocalTemplate =
+      typeof existing.meta_template_id === 'string' &&
+      existing.meta_template_id.startsWith('bridge-local-')
+
+    if (existing.meta_template_id && !isDryRun() && !isBridgeLocalTemplate) {
       const { data: config, error: configError } = await supabase
         .from('whatsapp_config')
         .select('*')
@@ -268,17 +275,19 @@ export async function DELETE(_request: Request, context: TemplateIdContext) {
           { status: 400 },
         )
       }
-      const accessToken = decrypt(config.access_token)
-      try {
-        await deleteMessageTemplate({
-          wabaId: config.waba_id,
-          accessToken,
-          name: existing.name,
-          metaTemplateId: existing.meta_template_id,
-        })
-      } catch (e) {
-        const message = e instanceof Error ? e.message : t('templates.metaDeleteFailed')
-        return NextResponse.json({ error: message }, { status: 502 })
+      if (config.connection_mode !== 'bridge') {
+        const accessToken = decrypt(config.access_token)
+        try {
+          await deleteMessageTemplate({
+            wabaId: config.waba_id,
+            accessToken,
+            name: existing.name,
+            metaTemplateId: existing.meta_template_id,
+          })
+        } catch (e) {
+          const message = e instanceof Error ? e.message : t('templates.metaDeleteFailed')
+          return NextResponse.json({ error: message }, { status: 502 })
+        }
       }
     }
 

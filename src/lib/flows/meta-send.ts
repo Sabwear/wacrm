@@ -8,6 +8,11 @@ import {
   type MediaKind,
   type MetaSendResult,
 } from '@/lib/whatsapp/meta-api'
+import {
+  dispatchBridgeSend,
+  isBridgeMode,
+  type BridgeConfigRow,
+} from '@/lib/whatsapp/bridge'
 import type { InteractiveMessagePayload } from '@/lib/whatsapp/interactive'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import {
@@ -23,27 +28,40 @@ const t = getT('LibErrors')
 // Flows-side Meta sender. Shared send plumbing lives in
 // src/lib/whatsapp/engine-send.ts.
 
+export interface LoadedTransportCredentials {
+  phoneNumberId: string
+  accessToken: string
+  bridgeConfig?: BridgeConfigRow | null
+}
+
 /**
  * Resolve the account's Meta sending credentials: the phone number id
- * plus the DECRYPTED access token from `whatsapp_config`. The single
- * home for that decrypt step — callers outside this file (the AI
- * auto-reply's typing indicator) reuse it rather than growing a copy.
+ * plus the DECRYPTED access token from `whatsapp_config`. When the
+ * account is in Bridge Mode, `bridgeConfig` is also populated.
  */
 export async function loadAccountMetaCredentials(
   db: ReturnType<typeof supabaseAdmin>,
   accountId: string,
-): Promise<{ phoneNumberId: string; accessToken: string }> {
+): Promise<LoadedTransportCredentials> {
   const { data: config, error: configErr } = await db
     .from('whatsapp_config')
-    .select('phone_number_id, access_token')
+    .select('*')
     .eq('account_id', accountId)
     .single()
   if (configErr || !config) {
     throw new Error(t('send.notConfigured'))
   }
+  if (isBridgeMode(config)) {
+    return {
+      phoneNumberId: config.phone_number_id,
+      accessToken: '',
+      bridgeConfig: config as BridgeConfigRow,
+    }
+  }
   return {
     phoneNumberId: config.phone_number_id,
     accessToken: decrypt(config.access_token),
+    bridgeConfig: null,
   }
 }
 
@@ -57,7 +75,7 @@ interface EngineSendTargetArgs {
 async function engineSendBase(
   args: EngineSendTargetArgs,
   send: (
-    creds: { phoneNumberId: string; accessToken: string },
+    creds: LoadedTransportCredentials,
     phone: string,
   ) => Promise<MetaSendResult>,
   message: (waMessageId: string) => {
@@ -119,13 +137,24 @@ export async function engineSendText(
 ): Promise<{ whatsapp_message_id: string }> {
   return engineSendBase(
     args,
-    ({ phoneNumberId, accessToken }, phone) =>
-      sendTextMessage({
+    ({ phoneNumberId, accessToken, bridgeConfig }, phone) => {
+      if (bridgeConfig) {
+        return dispatchBridgeSend({
+          db: supabaseAdmin(),
+          accountId: args.accountId,
+          config: bridgeConfig,
+          to: phone,
+          messageType: 'text',
+          text: args.text,
+        })
+      }
+      return sendTextMessage({
         phoneNumberId,
         accessToken,
         to: phone,
         text: args.text,
-      }),
+      })
+    },
     (waMessageId) => ({
       row: {
         content_type: 'text',
@@ -165,8 +194,20 @@ export async function engineSendMedia(
 ): Promise<{ whatsapp_message_id: string }> {
   return engineSendBase(
     args,
-    ({ phoneNumberId, accessToken }, phone) =>
-      sendMediaMessage({
+    ({ phoneNumberId, accessToken, bridgeConfig }, phone) => {
+      if (bridgeConfig) {
+        return dispatchBridgeSend({
+          db: supabaseAdmin(),
+          accountId: args.accountId,
+          config: bridgeConfig,
+          to: phone,
+          messageType: args.kind,
+          mediaUrl: args.link,
+          text: args.caption,
+          filename: args.filename,
+        })
+      }
+      return sendMediaMessage({
         phoneNumberId,
         accessToken,
         to: phone,
@@ -175,7 +216,8 @@ export async function engineSendMedia(
         link: args.link,
         caption: args.caption,
         filename: args.filename,
-      }),
+      })
+    },
     (waMessageId) => {
       // Media content types are allowed since migrations 001/010; the
       // caption doubles as the conversation preview.
@@ -252,7 +294,34 @@ async function sendInteractiveViaMeta(
 ): Promise<{ whatsapp_message_id: string }> {
   return engineSendBase(
     input,
-    ({ phoneNumberId, accessToken }, phone) => {
+    ({ phoneNumberId, accessToken, bridgeConfig }, phone) => {
+      if (bridgeConfig) {
+        const interactivePayload: InteractiveMessagePayload =
+          input.kind === 'buttons'
+            ? {
+                kind: 'buttons',
+                body: input.bodyText,
+                header: input.headerText,
+                footer: input.footerText,
+                buttons: input.buttons,
+              }
+            : {
+                kind: 'list',
+                body: input.bodyText,
+                header: input.headerText,
+                footer: input.footerText,
+                button_label: input.buttonLabel,
+                sections: input.sections,
+              }
+        return dispatchBridgeSend({
+          db: supabaseAdmin(),
+          accountId: input.accountId,
+          config: bridgeConfig,
+          to: phone,
+          messageType: 'interactive',
+          interactivePayload,
+        })
+      }
       if (input.kind === 'buttons') {
         return sendInteractiveButtons({
           phoneNumberId,

@@ -19,6 +19,8 @@ const eslintConfig = defineConfig([
     "public/opus/**",
     // Auto-generated SQL migrations bundle.
     "src/lib/setup/migrations.generated.ts",
+    // Nested dependencies for standalone bridge script.
+    "scripts/whatsapp-bridge/node_modules/**",
   ]),
 ]);
 

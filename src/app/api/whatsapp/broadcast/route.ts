@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api'
+import { dispatchBridgeSend, isBridgeMode } from '@/lib/whatsapp/bridge'
+import { supabaseAdmin } from '@/lib/flows/admin-client'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import type { SendTimeParams } from '@/lib/whatsapp/template-send-builder'
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body'
@@ -139,7 +141,8 @@ export async function POST(request: Request) {
       )
     }
 
-    const accessToken = decrypt(config.access_token)
+    const bridgeMode = isBridgeMode(config)
+    const accessToken = bridgeMode ? '' : decrypt(config.access_token)
 
     // Load the template row once so sendTemplateMessage can build
     // header + button components on each iteration. Loading inside
@@ -182,12 +185,29 @@ export async function POST(request: Request) {
 
       // Retry with phone variants on "not in allowed list" so numbers
       // that differ only in a trunk-prefix 0 still reach recipients.
-      const variants = phoneVariants(sanitized)
+      const variants = bridgeMode ? [sanitized] : phoneVariants(sanitized)
       let sentMessageId: string | null = null
       let lastError: string | null = null
 
       for (const variant of variants) {
         try {
+          if (bridgeMode) {
+            const result = await dispatchBridgeSend({
+              db: supabaseAdmin(),
+              accountId,
+              config,
+              to: variant,
+              messageType: 'template',
+              templateName: template_name,
+              templateLanguage: resolvedTemplate.language,
+              templateRow: templateRow ?? undefined,
+              templateParams: recipient.params ?? [],
+              templateMessageParams: recipient.messageParams,
+            })
+            sentMessageId = result.messageId
+            lastError = null
+            break
+          }
           const result = await sendTemplateMessage({
             phoneNumberId: config.phone_number_id,
             accessToken,

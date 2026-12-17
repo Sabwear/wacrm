@@ -35,6 +35,7 @@ import {
   type InteractiveMessagePayload,
 } from '@/lib/whatsapp/interactive';
 import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption';
+import { dispatchBridgeSend, isBridgeMode } from '@/lib/whatsapp/bridge';
 import { supabaseAdmin } from '@/lib/flows/admin-client';
 import {
   phoneVariants,
@@ -273,10 +274,11 @@ export async function sendMessageToConversation(
     );
   }
 
-  const accessToken = decrypt(config.access_token);
+  const bridgeMode = isBridgeMode(config);
+  const accessToken = bridgeMode ? '' : decrypt(config.access_token);
 
   // Self-heal legacy CBC ciphertexts. Fire-and-forget; idempotent.
-  if (isLegacyFormat(config.access_token)) {
+  if (!bridgeMode && isLegacyFormat(config.access_token)) {
     void supabaseAdmin()
       .from('whatsapp_config')
       .update({ access_token: encrypt(accessToken) })
@@ -344,6 +346,34 @@ export async function sendMessageToConversation(
   }
 
   const attempt = async (phone: string): Promise<string> => {
+    if (bridgeMode) {
+      const result = await dispatchBridgeSend({
+        db: supabaseAdmin(),
+        accountId,
+        config,
+        to: phone,
+        messageType: messageType as
+          | 'text'
+          | 'template'
+          | 'interactive'
+          | 'image'
+          | 'video'
+          | 'document'
+          | 'audio',
+        text: contentText,
+        mediaUrl,
+        filename,
+        contextMessageId,
+        interactivePayload,
+        templateName,
+        templateLanguage: sendLanguage,
+        templateRow,
+        templateParams,
+        templateMessageParams,
+      });
+      return result.messageId;
+    }
+
     if (messageType === 'template') {
       const result = await sendTemplateMessage({
         phoneNumberId: config.phone_number_id,
@@ -411,15 +441,17 @@ export async function sendMessageToConversation(
     return result.messageId;
   };
 
-  // Send via Meta — retry across phone-number variants if Meta rejects
-  // with "recipient not in allowed list"; persist a working variant
+  // Send via Meta (or Bridge) — retry across phone-number variants if Meta
+  // rejects with "recipient not in allowed list"; persist a working variant
   // back to the contact so the next send goes straight through.
   let waMessageId = '';
   let workingPhone = sendTarget;
   try {
     // Variants only make sense for a phone number — a BSUID is opaque
     // and has exactly one correct form, so it gets a single attempt.
-    const variants = hasValidPhone ? phoneVariants(sanitizedPhone) : [sendTarget];
+    // In Bridge Mode, also send once with the canonical target.
+    const variants =
+      !bridgeMode && hasValidPhone ? phoneVariants(sanitizedPhone) : [sendTarget];
     let lastError: unknown = null;
 
     for (const variant of variants) {
@@ -443,9 +475,13 @@ export async function sendMessageToConversation(
     if (lastError) throw lastError;
   } catch (err) {
     const message =
-      err instanceof Error ? err.message : 'Unknown Meta API error';
-    console.error('[send-message] Meta send failed for all variants:', message);
-    throw new SendMessageError('meta_error', `Meta API error: ${message}`, 502);
+      err instanceof Error ? err.message : 'Unknown WhatsApp transport error';
+    console.error('[send-message] Send failed:', message);
+    throw new SendMessageError(
+      bridgeMode ? 'bridge_error' : 'meta_error',
+      bridgeMode ? `Bridge error: ${message}` : `Meta API error: ${message}`,
+      502
+    );
   }
 
   if (hasValidPhone && workingPhone !== sanitizedPhone) {

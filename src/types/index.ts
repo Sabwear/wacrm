@@ -297,6 +297,8 @@ export interface MessageReaction {
   created_at: string;
 }
 
+export type WhatsAppConnectionMode = 'meta_api' | 'bridge';
+
 export interface WhatsAppConfig {
   id: string;
   user_id: string;
@@ -306,6 +308,16 @@ export interface WhatsAppConfig {
   verify_token?: string;
   status: 'connected' | 'disconnected';
   connected_at?: string;
+  /** Transport mode: official Meta Cloud API or custom Bot/Script Bridge. */
+  connection_mode?: WhatsAppConnectionMode;
+  /** Optional webhook URL to push outbound messages to a remote bot server. */
+  bridge_url?: string | null;
+  /** Encrypted bearer secret for authenticating bridge push & pull calls. */
+  bridge_secret?: string | null;
+  /** Friendly phone number or bot label displayed in Settings & header chip. */
+  bridge_label?: string | null;
+  /** Last heartbeat / poll / inbound timestamp from the connected bridge script. */
+  bridge_last_seen_at?: string | null;
   /**
    * Set when POST /{phone_number_id}/register last succeeded. NULL
    * means the number was saved but never actually subscribed for

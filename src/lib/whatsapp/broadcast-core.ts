@@ -19,6 +19,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api';
+import {
+  dispatchBridgeSend,
+  isBridgeMode,
+  type BridgeConfigRow,
+} from '@/lib/whatsapp/bridge';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import {
   parseInternationalPhone,
@@ -68,6 +73,7 @@ export interface BroadcastPlan {
   templateLanguage: string;
   phoneNumberId: string;
   accessToken: string;
+  bridgeConfig?: BridgeConfigRow | null;
   templateRow: MessageTemplate | null;
   planned: PlannedRecipient[];
   /** Phones rejected up front (invalid E.164) — counted as failed. */
@@ -126,7 +132,8 @@ export async function createBroadcast(
       400
     );
   }
-  const accessToken = decrypt(config.access_token);
+  const bridgeMode = isBridgeMode(config);
+  const accessToken = bridgeMode ? '' : decrypt(config.access_token);
 
   // Template row (once) for header/button components; guard a
   // malformed local row rather than N identical opaque failures.
@@ -191,21 +198,7 @@ export async function createBroadcast(
     );
   }
 
-  // Persist the broadcast + its recipients. The count columns
-  // (sent/delivered/read/replied/failed) are owned by the DB aggregate
-  // trigger (migrations 003/005) and derived purely from
-  // broadcast_recipients rows — we deliberately do NOT seed them here
-  // (a manual value would be clobbered by the trigger on the first
-  // recipient change). `rejected` phones have no recipient row, so they
-  // are reported to the caller in the POST response, not in these
-  // persisted counts.
-  // Insert the parent broadcast and its recipient rows in ONE transaction
-  // (migration 037's create_broadcast_with_recipients). Previously these
-  // were two separate inserts: if the recipient insert failed, the parent
-  // was already persisted with status 'sending' and no recipients, leaving
-  // an orphaned campaign that looked like it was sending but had no
-  // delivery plan (issue #370). The function body is atomic, so a recipient
-  // failure now rolls the parent back and nothing orphaned survives.
+  // Persist the broadcast + its recipients.
   const { data: createdRows, error: createErr } = await db.rpc(
     'create_broadcast_with_recipients',
     {
@@ -216,8 +209,6 @@ export async function createBroadcast(
       p_template_language: resolvedTemplate.language,
       p_total_recipients: deduped.length,
       p_contact_ids: deduped.map((r) => r.contactId),
-      // Frozen per-recipient params (migration 038) — without them a
-      // resume of this broadcast has no way to reconstruct {{1}}.
       p_template_params: deduped.map((r) => r.params),
     }
   );
@@ -245,6 +236,7 @@ export async function createBroadcast(
     templateLanguage: resolvedTemplate.language,
     phoneNumberId: config.phone_number_id,
     accessToken,
+    bridgeConfig: bridgeMode ? config : null,
     templateRow,
     planned,
     rejected,
@@ -252,30 +244,35 @@ export async function createBroadcast(
   };
 }
 
-/**
- * Fan out a {@link BroadcastPlan}: send each recipient's template
- * (phone-variant retry) and stamp its `broadcast_recipients` row.
- * Best-effort per recipient — one failure never aborts the rest.
- * Designed to run inside `after()`.
- *
- * The per-status count columns on `broadcasts` are owned by the DB
- * aggregate trigger (migrations 003/005): each recipient-row update
- * below advances them automatically, and later Meta delivery/read
- * webhooks keep advancing them. We therefore never write those columns
- * here — only the terminal `status` — otherwise a manual value would
- * race and clobber the trigger-maintained counts.
- */
 export async function deliverBroadcast(
   db: SupabaseClient,
   plan: BroadcastPlan
 ): Promise<void> {
+  const bridgeMode = Boolean(plan.bridgeConfig);
+
   for (const recipient of plan.planned) {
-    const variants = phoneVariants(recipient.phone);
+    const variants = bridgeMode ? [recipient.phone] : phoneVariants(recipient.phone);
     let sentMessageId: string | null = null;
     let lastError: string | null = null;
 
     for (const variant of variants) {
       try {
+        if (plan.bridgeConfig) {
+          const result = await dispatchBridgeSend({
+            db,
+            accountId: plan.accountId,
+            config: plan.bridgeConfig,
+            to: variant,
+            messageType: 'template',
+            templateName: plan.templateName,
+            templateLanguage: plan.templateLanguage,
+            templateRow: plan.templateRow ?? undefined,
+            templateParams: recipient.params,
+          });
+          sentMessageId = result.messageId;
+          lastError = null;
+          break;
+        }
         const result = await sendTemplateMessage({
           phoneNumberId: plan.phoneNumberId,
           accessToken: plan.accessToken,
@@ -292,7 +289,6 @@ export async function deliverBroadcast(
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Unknown error';
         lastError = message;
-        // Only a "recipient not allowed" error is worth another variant.
         if (!isRecipientNotAllowedError(message)) break;
       }
     }

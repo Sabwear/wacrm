@@ -12,6 +12,7 @@ import {
   loadAccountMetaCredentials,
 } from '@/lib/flows/meta-send'
 import { sendTypingIndicator } from '@/lib/whatsapp/meta-api'
+import { dispatchBridgeSend } from '@/lib/whatsapp/bridge'
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
 
 interface DispatchArgs {
@@ -119,7 +120,7 @@ export async function dispatchInboundToAiReply(
     // nothing to undo on the handoff / no-text path. Strictly
     // best-effort: a failed indicator must never cost us the reply.
     if (inboundMessageId) {
-      await showTypingIndicator(db, accountId, inboundMessageId)
+      await showTypingIndicator(db, accountId, inboundMessageId, contactId)
     }
 
     // Ground the reply in the account's knowledge base (best-effort).
@@ -251,15 +252,35 @@ async function showTypingIndicator(
   db: ReturnType<typeof supabaseAdmin>,
   accountId: string,
   inboundMessageId: string,
+  contactId?: string,
 ): Promise<void> {
   try {
-    const { phoneNumberId, accessToken } = await loadAccountMetaCredentials(
-      db,
-      accountId,
-    )
+    const creds = await loadAccountMetaCredentials(db, accountId)
+    if (creds.bridgeConfig) {
+      let target = ''
+      if (contactId) {
+        const { data: contact } = await db
+          .from('contacts')
+          .select('phone, wa_user_id')
+          .eq('id', contactId)
+          .maybeSingle()
+        target = contact?.phone || contact?.wa_user_id || ''
+      }
+      if (target) {
+        await dispatchBridgeSend({
+          db,
+          accountId,
+          config: creds.bridgeConfig,
+          to: target,
+          messageType: 'typing',
+          targetMessageId: inboundMessageId,
+        })
+      }
+      return
+    }
     await sendTypingIndicator({
-      phoneNumberId,
-      accessToken,
+      phoneNumberId: creds.phoneNumberId,
+      accessToken: creds.accessToken,
       messageId: inboundMessageId,
     })
   } catch (err) {

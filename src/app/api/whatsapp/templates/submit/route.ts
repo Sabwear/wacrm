@@ -174,56 +174,67 @@ export async function POST(request: Request) {
       metaTemplateId = `dry-run-${crypto.randomUUID()}`
       metaStatus = 'PENDING'
     } else {
-      const creds = await loadWabaCredentials(supabase, accountId)
-      if (!creds.ok) return creds.response
-      const { wabaId, accessToken } = creds
+      const { data: cfg } = await supabase
+        .from('whatsapp_config')
+        .select('connection_mode')
+        .eq('account_id', accountId)
+        .maybeSingle()
 
-      // Media headers (image/video/document) need a Resumable-Upload
-      // handle (Meta rejects a plain URL at creation). Derive it from
-      // header_media_url before building the payload. Surfaces a 400 with
-      // an actionable message (missing META_APP_ID, unreachable URL,
-      // wrong type/size).
-      try {
-        await ensureMediaHeaderHandle(payload, accessToken, accountId)
-      } catch (e) {
-        return NextResponse.json(
-          { error: e instanceof Error ? e.message : t('templates.headerUploadFailed') },
-          { status: 400 },
-        )
-      }
+      if (cfg?.connection_mode === 'bridge') {
+        metaTemplateId = `bridge-local-${crypto.randomUUID()}`
+        metaStatus = 'APPROVED'
+      } else {
+        const creds = await loadWabaCredentials(supabase, accountId)
+        if (!creds.ok) return creds.response
+        const { wabaId, accessToken } = creds
 
-      const metaPayload = buildMetaTemplatePayload(payload)
-      try {
-        const meta = await submitMessageTemplate({
-          wabaId,
-          accessToken,
-          payload: metaPayload,
-        })
-        metaTemplateId = meta.id
-        metaStatus = meta.status
-      } catch (e) {
-        const message = e instanceof Error ? e.message : t('templates.metaSubmitFailed')
-        // Persist the failure so the user can retry; row stays DRAFT
-        // until they fix and re-submit.
-        await saveTemplateRow(
-          supabase,
-          existingDraftId,
-          userId,
-          buildTemplateRow(accountId, payload, {
-            status: 'DRAFT',
-            metaTemplateId: null,
-            submissionError: message,
-          }),
-        )
-        const isRateLimit = /\b429\b/.test(message)
-        return NextResponse.json(
-          {
-            error: isRateLimit
-              ? t('templates.rateLimit')
-              : message,
-          },
-          { status: isRateLimit ? 429 : 502 },
-        )
+        // Media headers (image/video/document) need a Resumable-Upload
+        // handle (Meta rejects a plain URL at creation). Derive it from
+        // header_media_url before building the payload. Surfaces a 400 with
+        // an actionable message (missing META_APP_ID, unreachable URL,
+        // wrong type/size).
+        try {
+          await ensureMediaHeaderHandle(payload, accessToken, accountId)
+        } catch (e) {
+          return NextResponse.json(
+            { error: e instanceof Error ? e.message : t('templates.headerUploadFailed') },
+            { status: 400 },
+          )
+        }
+
+        const metaPayload = buildMetaTemplatePayload(payload)
+        try {
+          const meta = await submitMessageTemplate({
+            wabaId,
+            accessToken,
+            payload: metaPayload,
+          })
+          metaTemplateId = meta.id
+          metaStatus = meta.status
+        } catch (e) {
+          const message = e instanceof Error ? e.message : t('templates.metaSubmitFailed')
+          // Persist the failure so the user can retry; row stays DRAFT
+          // until they fix and re-submit.
+          await saveTemplateRow(
+            supabase,
+            existingDraftId,
+            userId,
+            buildTemplateRow(accountId, payload, {
+              status: 'DRAFT',
+              metaTemplateId: null,
+              submissionError: message,
+            }),
+          )
+          const isRateLimit = /\b429\b/.test(message)
+          return NextResponse.json(
+            {
+              error: isRateLimit
+                ? t('templates.rateLimit')
+                : message,
+            },
+            { status: isRateLimit ? 429 : 502 },
+          )
+        }
       }
     }
 

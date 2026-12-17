@@ -27,14 +27,20 @@ import {
 } from '@/lib/whatsapp/waba-pairing'
 import { encrypt, decrypt } from '@/lib/whatsapp/encryption'
 import { resolveVerifyTokenForSave } from '@/lib/whatsapp/verify-token'
+import {
+  bridgeConfigSentinelPhoneId,
+  ensureEncryptedBridgeSecret,
+  isBridgeMode,
+  isBridgeOnline,
+  isSentinelBridgePhoneId,
+  resolveConnectionMode,
+} from '@/lib/whatsapp/bridge'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { getT } from '@/lib/i18n/translate'
 import { getSessionUser, resolveProfileAccountId } from '@/lib/auth/session-user'
 
 const t = getT('Api')
 
-// Service-role client: RLS hides other users' rows, so it's needed to spot
-// a phone_number_id already claimed elsewhere.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let _adminClient: any = null
 function supabaseAdmin() {
@@ -47,12 +53,6 @@ function supabaseAdmin() {
   return _adminClient
 }
 
-/**
- * Shape every failed Meta call into `{ error, meta }` — the actionable
- * text plus the code / subcode / fbtrace_id / step a user can quote to
- * Meta support. Status is 400 when the fix is on the user's side (token,
- * ids, PIN) and 502 when Meta has to change something (issue #505).
- */
 function metaFailure(err: unknown, step: MetaConnectStep, ctx: MetaErrorContext) {
   const explained = explainMetaError(err, step, ctx)
   console.error(`[whatsapp/config] Meta ${step} failed:`, explained.metaMessage, {
@@ -66,20 +66,27 @@ function metaFailure(err: unknown, step: MetaConnectStep, ctx: MetaErrorContext)
   )
 }
 
+function buildBridgeSummary(config: {
+  bridge_url?: string | null
+  bridge_secret?: string | null
+  bridge_label?: string | null
+  bridge_last_seen_at?: string | null
+}) {
+  return {
+    configured: Boolean(config.bridge_secret),
+    status: isBridgeOnline(config.bridge_last_seen_at),
+    url: config.bridge_url ?? null,
+    label: config.bridge_label ?? null,
+    last_seen_at: config.bridge_last_seen_at ?? null,
+    has_secret: Boolean(config.bridge_secret),
+  }
+}
+
 /**
  * GET /api/whatsapp/config
  *
- * Used by the "Test API Connection" button and by the page to check
- * whether the saved config is healthy. Returns 200 in all non-auth cases
- * so the UI can render an appropriate message rather than show a 500.
- *
- * Response shape:
- *   { connected: true,  phone_info: {...},
- *     waba_subscription: { checked, subscribed, app_id_match, error? } }
- *   { connected: false, reason: 'no_config',        message: '...' }
- *   { connected: false, reason: 'token_corrupted',  message: '...', needs_reset: true }
- *   { connected: false, reason: 'meta_api_error',   message: '...',
- *     meta: { code, subcode, fbtrace_id, step, field, message } }
+ * Checks saved configuration health for either Meta Cloud API mode or
+ * Bot / Script Bridge mode. Returns 200 in all non-auth cases.
  */
 export async function GET() {
   try {
@@ -101,7 +108,9 @@ export async function GET() {
 
     const { data: config, error: configError } = await supabase
       .from('whatsapp_config')
-      .select('phone_number_id, waba_id, access_token, status')
+      .select(
+        'phone_number_id, waba_id, access_token, status, connection_mode, bridge_url, bridge_secret, bridge_label, bridge_last_seen_at',
+      )
       .eq('account_id', accountId)
       .maybeSingle()
 
@@ -124,8 +133,47 @@ export async function GET() {
       )
     }
 
-    // Try to decrypt the stored token with the current ENCRYPTION_KEY.
-    // If this fails, the key changed (or was never consistent across envs).
+    const mode = resolveConnectionMode(config.connection_mode)
+    const metaConfigured =
+      Boolean(config.phone_number_id) &&
+      !isSentinelBridgePhoneId(config.phone_number_id)
+    const bridge = buildBridgeSummary(config)
+
+    if (isBridgeMode(config)) {
+      if (config.bridge_secret) {
+        try {
+          decrypt(config.bridge_secret)
+        } catch (err) {
+          console.error('[whatsapp/config GET] Bridge secret decryption failed:', err)
+          return NextResponse.json(
+            {
+              connected: false,
+              connection_mode: mode,
+              meta_configured: metaConfigured,
+              bridge,
+              reason: 'token_corrupted',
+              needs_reset: true,
+              message: t('whatsappConfig.tokenCorrupted'),
+            },
+            { status: 200 }
+          )
+        }
+      }
+
+      const displayLabel = config.bridge_label?.trim() || 'WhatsApp Bot Bridge'
+      return NextResponse.json({
+        connected: config.status === 'connected' && Boolean(config.bridge_secret),
+        connection_mode: mode,
+        meta_configured: metaConfigured,
+        bridge,
+        phone_info: {
+          id: config.phone_number_id,
+          display_phone_number: displayLabel,
+          verified_name: displayLabel,
+        },
+      })
+    }
+
     let accessToken: string
     try {
       accessToken = decrypt(config.access_token)
@@ -134,16 +182,17 @@ export async function GET() {
       return NextResponse.json(
         {
           connected: false,
+          connection_mode: mode,
+          meta_configured: metaConfigured,
+          bridge,
           reason: 'token_corrupted',
           needs_reset: true,
-          message:
-            t('whatsappConfig.tokenCorrupted'),
+          message: t('whatsappConfig.tokenCorrupted'),
         },
         { status: 200 }
       )
     }
 
-    // Validate credentials against Meta
     let phoneInfo
     try {
       phoneInfo = await verifyPhoneNumber({
@@ -159,6 +208,9 @@ export async function GET() {
       return NextResponse.json(
         {
           connected: false,
+          connection_mode: mode,
+          meta_configured: metaConfigured,
+          bridge,
           reason: 'meta_api_error',
           message: explained.summary,
           meta: metaErrorPayload(explained),
@@ -167,11 +219,6 @@ export async function GET() {
       )
     }
 
-    // Credentials work. Also report whether the WABA is subscribed to
-    // this app — valid credentials with an unsubscribed WABA is exactly
-    // the "connected but no messages arrive" state (issue #505). Never
-    // fatal: the token may lack whatsapp_business_management and still
-    // be fine for sending.
     let wabaSubscription: {
       checked: boolean
       subscribed: boolean | null
@@ -200,6 +247,9 @@ export async function GET() {
 
     return NextResponse.json({
       connected: true,
+      connection_mode: mode,
+      meta_configured: metaConfigured,
+      bridge,
       phone_info: phoneInfo,
       waba_subscription: wabaSubscription,
     })
@@ -215,13 +265,8 @@ export async function GET() {
 /**
  * POST /api/whatsapp/config
  *
- * Saves or updates the WhatsApp config for the authenticated user.
- * Verifies credentials with Meta first, then encrypts and stores.
- *
- * Every Meta failure answers `{ error, meta: { code, subcode,
- * fbtrace_id, step, field, message } }` — `error` is the actionable
- * text, `meta` is what to quote to Meta support. 400 = fix it on the
- * form (token / ids / PIN), 502 = Meta has to change something.
+ * Saves either Meta Cloud API credentials or Bot/Script Bridge settings.
+ * Switching modes preserves the other mode's credentials on the same row.
  */
 export async function POST(request: Request) {
   try {
@@ -231,6 +276,114 @@ export async function POST(request: Request) {
     if (!limit.success) return rateLimitResponse(limit)
 
     const body = await request.json()
+    const connectionMode = resolveConnectionMode(body?.connection_mode)
+
+    if (connectionMode === 'bridge') {
+      const rawUrl = typeof body.bridge_url === 'string' ? body.bridge_url.trim() : ''
+      const rawLabel = typeof body.bridge_label === 'string' ? body.bridge_label.trim() : ''
+      const rawSecret = typeof body.bridge_secret === 'string' ? body.bridge_secret.trim() : ''
+      const rotateSecret = body.rotate_secret === true
+
+      if (rawUrl) {
+        try {
+          const parsed = new URL(rawUrl)
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            return NextResponse.json(
+              { error: 'Bridge URL must start with http:// or https://' },
+              { status: 400 }
+            )
+          }
+        } catch {
+          return NextResponse.json(
+            { error: 'Invalid Bridge Webhook URL format' },
+            { status: 400 }
+          )
+        }
+      }
+
+      const { data: existing } = await supabase
+        .from('whatsapp_config')
+        .select('id, phone_number_id, access_token, bridge_secret')
+        .eq('account_id', accountId)
+        .maybeSingle()
+
+      let secretInfo: { encrypted: string; rotated: boolean; plaintext: string | null }
+      try {
+        secretInfo = ensureEncryptedBridgeSecret(
+          rotateSecret ? undefined : rawSecret,
+          rotateSecret ? null : existing?.bridge_secret,
+        )
+      } catch (err) {
+        console.error('Bridge secret encryption failed:', err)
+        return NextResponse.json(
+          { error: t('whatsappConfig.encryptFailed') },
+          { status: 500 }
+        )
+      }
+
+      const nowIso = new Date().toISOString()
+
+      if (existing) {
+        const { error: updateError } = await supabaseAdmin()
+          .from('whatsapp_config')
+          .update({
+            connection_mode: 'bridge',
+            bridge_url: rawUrl || null,
+            bridge_secret: secretInfo.encrypted,
+            bridge_label: rawLabel || null,
+            status: 'connected',
+            connected_at: nowIso,
+            updated_at: nowIso,
+          })
+          .eq('account_id', accountId)
+
+        if (updateError) {
+          console.error('Error updating bridge config:', updateError)
+          return NextResponse.json(
+            { error: t('whatsappConfig.updateFailed') },
+            { status: 500 }
+          )
+        }
+      } else {
+        const { error: insertError } = await supabaseAdmin()
+          .from('whatsapp_config')
+          .insert({
+            account_id: accountId,
+            user_id: userId,
+            phone_number_id: bridgeConfigSentinelPhoneId(accountId),
+            access_token: encrypt('bridge-only'),
+            connection_mode: 'bridge',
+            bridge_url: rawUrl || null,
+            bridge_secret: secretInfo.encrypted,
+            bridge_label: rawLabel || null,
+            status: 'connected',
+            connected_at: nowIso,
+            updated_at: nowIso,
+          })
+
+        if (insertError) {
+          console.error('Error inserting bridge config:', insertError)
+          return NextResponse.json(
+            { error: t('whatsappConfig.saveFailed') },
+            { status: 500 }
+          )
+        }
+      }
+
+      return NextResponse.json({
+        success: true,
+        saved: true,
+        connection_mode: 'bridge',
+        bridge_secret_plaintext: secretInfo.plaintext,
+        bridge: {
+          configured: true,
+          url: rawUrl || null,
+          label: rawLabel || null,
+          has_secret: true,
+        },
+      })
+    }
+
     const { phone_number_id, waba_id, access_token, verify_token, pin } = body
 
     if (!access_token || !phone_number_id) {
@@ -240,15 +393,10 @@ export async function POST(request: Request) {
       )
     }
 
-    // Meta ids are decimal digit strings. Catch the classic paste
-    // mistakes (the +phone number, a display name, a URL) here with a
-    // named field, instead of letting Meta answer "(#100) Unsupported
-    // get request" for a value we could have rejected up front.
     if (!isNumericMetaId(phone_number_id)) {
       return NextResponse.json(
         {
-          error:
-            t('whatsappConfig.phoneIdDigits'),
+          error: t('whatsappConfig.phoneIdDigits'),
           field: 'phone_number_id',
         },
         { status: 400 }
@@ -257,8 +405,7 @@ export async function POST(request: Request) {
     if (waba_id !== undefined && waba_id !== null && waba_id !== '' && !isNumericMetaId(waba_id)) {
       return NextResponse.json(
         {
-          error:
-            t('whatsappConfig.wabaIdDigits'),
+          error: t('whatsappConfig.wabaIdDigits'),
           field: 'waba_id',
         },
         { status: 400 }
@@ -275,13 +422,6 @@ export async function POST(request: Request) {
       }
     }
 
-    // Reject if another account has already claimed this phone_number_id.
-    // wacrm is single-tenant-per-WhatsApp-number — letting two accounts
-    // bind the same number causes the webhook's `.single()` lookup to
-    // throw PGRST116 ("multiple rows"), silently dropping every
-    // inbound message. See issue #136. Post-multi-user we key on
-    // account_id (not user_id) since teammates inside the same account
-    // all share one config; the conflict is between accounts.
     const { data: claimed, error: claimedError } = await supabaseAdmin()
       .from('whatsapp_config')
       .select('account_id')
@@ -299,15 +439,11 @@ export async function POST(request: Request) {
 
     if (claimed) {
       return NextResponse.json(
-        {
-          error:
-            t('whatsappConfig.numberLinkedElsewhere'),
-        },
+        { error: t('whatsappConfig.numberLinkedElsewhere') },
         { status: 409 }
       )
     }
 
-    // Verify credentials with Meta BEFORE saving
     let phoneInfo
     try {
       phoneInfo = await verifyPhoneNumber({
@@ -318,10 +454,6 @@ export async function POST(request: Request) {
       return metaFailure(err, 'verify_number', metaCtx)
     }
 
-    // The number resolves — now make sure it lives under the WABA the
-    // user typed. A foreign-but-valid WABA ID used to save fine and
-    // subscribe the *wrong* account, surfacing days later as a webhook
-    // that never fires. Failing here names the mismatch instead.
     if (waba_id) {
       let wabaNumbers
       try {
@@ -351,19 +483,12 @@ export async function POST(request: Request) {
       }
     }
 
-    // Look up any pre-existing row for this account. Two reasons: we need
-    // to know whether this number is already registered with Meta (so we
-    // can skip /register when the user didn't provide a PIN this time
-    // around), and we need the stored verify_token — the settings form
-    // never shows it, so a save that leaves the field blank must keep it
-    // rather than null it out.
     const { data: existing } = await supabase
       .from('whatsapp_config')
       .select('id, registered_at, phone_number_id, verify_token')
       .eq('account_id', accountId)
       .maybeSingle()
 
-    // Encrypt sensitive tokens before storing
     let encryptedAccessToken: string
     let encryptedVerifyToken: string | null
     try {
@@ -376,10 +501,7 @@ export async function POST(request: Request) {
       const message = err instanceof Error ? err.message : 'Unknown encryption error'
       console.error('Encryption failed:', message)
       return NextResponse.json(
-        {
-          error:
-            t('whatsappConfig.encryptFailed'),
-        },
+        { error: t('whatsappConfig.encryptFailed') },
         { status: 500 }
       )
     }
@@ -388,33 +510,14 @@ export async function POST(request: Request) {
       existing?.phone_number_id === phone_number_id &&
       existing?.registered_at != null
 
-    // Step 1: register the phone number for inbound webhooks.
-    //
-    // Attempted on first save AND whenever the user supplies a fresh
-    // PIN (e.g. they rotated the 2FA PIN in Meta Manager). Skipped
-    // when the same number is already registered and no PIN was
-    // supplied — re-registering an already-active number with a
-    // stale PIN would actually fail and undo the active subscription.
     let registeredAt: string | null = sameNumber ? existing.registered_at : null
     let registrationError: string | null = null
     let registrationMeta: ReturnType<typeof metaErrorPayload> | null = null
-    // True when registration was deliberately skipped because no PIN
-    // was supplied (see below). Distinct from registrationError — this
-    // is not a failure, just an incomplete-but-valid save.
     let registrationSkipped = false
 
     const needsRegistration = !sameNumber || (typeof pin === 'string' && pin.length > 0)
     if (needsRegistration) {
       if (!pin) {
-        // No PIN provided. Meta TEST numbers (Developer Console) are
-        // pre-registered by Meta and expose no two-step verification
-        // PIN to set, so requiring one made them impossible to connect
-        // (issue #242). The /register + PIN step only matters for
-        // production numbers under a shared WABA (issue #136), so treat
-        // it as best-effort: skip it, save the (already Meta-verified)
-        // credentials as connected, and leave registered_at null. The
-        // UI surfaces a separate "Not registered" banner with a path to
-        // add a PIN later for users who do need inbound webhook routing.
         registrationSkipped = true
       } else {
         try {
@@ -429,25 +532,10 @@ export async function POST(request: Request) {
           registrationError = explained.summary
           registrationMeta = metaErrorPayload(explained)
           console.error('Phone number /register failed:', explained.metaMessage, registrationMeta)
-          // We deliberately fall through and still save the row so the
-          // user can retry without re-entering everything. The UI
-          // surfaces `last_registration_error` so they see WHY it's
-          // not actually live yet.
         }
       }
     }
 
-    // Step 2: subscribe the WABA to this app. Idempotent on Meta's
-    // side, so we call on every save and persist the timestamp.
-    // Skipped only when there's no waba_id (legacy rows from before
-    // we required it).
-    //
-    // A failure here used to be swallowed with a console.warn, which
-    // left the user with a green "connected" banner and a webhook that
-    // never fired. Without this subscription Meta delivers nothing, so
-    // treat it as a failed connect and say why (issue #505). Nothing
-    // has been written yet, so the user just fixes the cause and saves
-    // again.
     let subscribedAppsAt: string | null = null
     if (waba_id) {
       try {
@@ -461,10 +549,8 @@ export async function POST(request: Request) {
       }
     }
 
-    // Persist everything in one shot. If /register failed we still
-    // store the credentials and the error so the UI can guide the
-    // user through a retry.
     const baseRow = {
+      connection_mode: 'meta_api',
       phone_number_id,
       waba_id: waba_id || null,
       access_token: encryptedAccessToken,
@@ -491,10 +577,6 @@ export async function POST(request: Request) {
         )
       }
     } else {
-      // Insert with both columns: `account_id` is the tenancy key
-      // (NOT NULL post-017, UNIQUE so duplicates trip the constraint
-      // up-front), `user_id` is the audit column identifying which
-      // member of the account saved the config.
       const { error: insertError } = await supabaseAdmin()
         .from('whatsapp_config')
         .insert({
@@ -513,9 +595,6 @@ export async function POST(request: Request) {
     }
 
     if (registrationError) {
-      // Save succeeded but the number isn't actually live. Return
-      // 200 with a structured error so the UI can show the specific
-      // remediation step instead of a generic toast.
       return NextResponse.json({
         success: false,
         saved: true,
@@ -530,11 +609,8 @@ export async function POST(request: Request) {
     return NextResponse.json({
       success: true,
       saved: true,
+      connection_mode: 'meta_api',
       registered: registeredAt != null,
-      // Credentials are valid and saved, but inbound webhook
-      // registration was skipped because no PIN was supplied (e.g. a
-      // Meta test number). The UI shows the "Not registered" banner
-      // rather than claiming the number is fully live.
       registration_skipped: registrationSkipped,
       phone_info: phoneInfo,
     })
@@ -547,13 +623,6 @@ export async function POST(request: Request) {
   }
 }
 
-/**
- * DELETE /api/whatsapp/config
- *
- * Removes the authenticated user's WhatsApp configuration row.
- * Used by the "Reset Configuration" button to recover from a corrupted
- * encrypted token (mismatched ENCRYPTION_KEY across environments).
- */
 export async function DELETE() {
   try {
     const { supabase, accountId } = await requireRole('admin')
