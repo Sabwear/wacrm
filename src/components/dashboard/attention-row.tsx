@@ -2,9 +2,10 @@
 
 import Link from 'next/link'
 import { useState, type ComponentType, type ReactNode } from 'react'
-import { AlertTriangle, ChevronRight, Clock, MessageSquare, UserPlus } from 'lucide-react'
+import { AlertTriangle, ChevronRight, Clock, UserPlus } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 
+import { WhatsAppIcon } from '@/components/icons/whatsapp-icon'
 import type { DashboardOverview } from '@/lib/dashboard/overview'
 import { minutesBetween } from '@/lib/dashboard/overview'
 import { cn } from '@/lib/utils'
@@ -22,7 +23,7 @@ const TONE_CLASS: Record<Tone, string> = {
 }
 
 const TILE_CLASS =
-  'group flex w-full items-center gap-3 rounded-xl bg-card px-4 py-3 text-left ring-1 ring-foreground/10 transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'
+  'group flex w-full items-center gap-3 rounded-xl border border-border/80 bg-card px-4 py-3 text-left shadow-xs transition-all duration-150 hover:border-foreground/20 hover:bg-card-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'
 
 function TileBody({
   icon: Icon,
@@ -44,8 +45,8 @@ function TileBody({
       </span>
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline gap-2">
-          <span className="text-xl leading-none font-semibold text-foreground tabular-nums">{value}</span>
-          <span className="truncate text-sm text-foreground/90">{label}</span>
+          <span className="font-heading text-xl leading-none font-semibold text-foreground tabular-nums">{value}</span>
+          <span className="truncate text-sm font-medium text-foreground/90">{label}</span>
         </span>
         <span className="mt-1 block truncate text-xs text-muted-foreground">{meta}</span>
       </span>
@@ -84,7 +85,7 @@ export function AttentionRow({
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
       <Link href="/inbox?filter=waiting" className={TILE_CLASS}>
         <TileBody
-          icon={MessageSquare}
+          icon={WhatsAppIcon}
           tone={a.waitingOverTarget > 0 ? 'critical' : a.waiting > 0 ? 'warning' : 'calm'}
           value={a.waiting}
           label={t('waiting')}

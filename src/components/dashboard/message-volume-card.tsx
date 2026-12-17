@@ -1,9 +1,9 @@
 'use client'
 
 import { useState } from 'react'
-import { MessageSquare } from 'lucide-react'
 import { useFormatter, useTranslations } from 'next-intl'
 
+import { WhatsAppIcon } from '@/components/icons/whatsapp-icon'
 import { BarChart } from '@/components/tremor/bar-chart'
 import {
   Card,
@@ -89,7 +89,7 @@ export function MessageVolumeCard({ data }: { data: DashboardOverview | null }) 
         {!data ? (
           <Skeleton className="h-[260px] w-full" />
         ) : totalIn + totalOut === 0 ? (
-          <EmptyState icon={MessageSquare} title={t('empty')} hint={t('emptyHint')} className="flex-1" />
+          <EmptyState icon={WhatsAppIcon} title={t('empty')} hint={t('emptyHint')} className="flex-1" />
         ) : (
           <>
             <dl className="grid grid-cols-2 gap-x-6 gap-y-2 sm:flex sm:flex-wrap">
@@ -122,7 +122,7 @@ export function MessageVolumeCard({ data }: { data: DashboardOverview | null }) 
                 data={timeData}
                 index="label"
                 categories={[incomingLabel, outgoingLabel]}
-                colors={['teal', 'violet']}
+                colors={['emerald', 'teal']}
                 type="stacked"
                 yAxisWidth={36}
                 legendPosition="right"
@@ -134,7 +134,7 @@ export function MessageVolumeCard({ data }: { data: DashboardOverview | null }) 
                 data={hoursData}
                 index="label"
                 categories={[averageLabel]}
-                colors={['teal']}
+                colors={['emerald']}
                 yAxisWidth={36}
                 showLegend={false}
                 valueFormatter={(v) => format.number(v, { maximumFractionDigits: 1 })}

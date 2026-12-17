@@ -16,6 +16,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { WhatsAppLogoMark } from "@/components/icons/whatsapp-icon";
 import {
   Card,
   CardContent,
@@ -368,9 +369,12 @@ export function SetupGuide({
         <Card className="border-border bg-card">
           <CardHeader className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <CardTitle className="text-2xl text-foreground">
-                wacrm Quick Setup
-              </CardTitle>
+              <div className="flex items-center gap-3">
+                <WhatsAppLogoMark size="md" />
+                <CardTitle className="font-heading text-2xl text-foreground">
+                  wacrm Quick Setup
+                </CardTitle>
+              </div>
               <Button
                 type="button"
                 size="sm"

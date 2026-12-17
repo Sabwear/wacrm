@@ -11,6 +11,7 @@ import { applyInboxFilter, type InboxFilter } from "@/lib/inbox/inbox-filters";
 import { cn } from "@/lib/utils";
 import type { Conversation, ConversationStatus, Tag } from "@/types";
 import { Search, ChevronDown, X, SquarePen } from "lucide-react";
+import { WhatsAppIcon } from "@/components/icons/whatsapp-icon";
 import { formatDistanceToNow } from "date-fns";
 import { useLocale, useTranslations } from "next-intl";
 import { getDateLocale } from "@/i18n/date-locale";
@@ -483,11 +484,11 @@ function ConversationItem({
       onClick={handleClick}
       className={cn(
         "flex w-full items-start gap-3 px-3 py-3 text-left transition-colors hover:bg-muted/50",
-        isActive && "border-l-2 border-primary bg-muted/70"
+        isActive && "border-l-2 border-primary bg-primary/8"
       )}
     >
-      {/* Avatar */}
-      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium text-foreground">
+      {/* Avatar with WhatsApp channel badge */}
+      <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary/12 text-sm font-semibold text-primary">
         {contact?.avatar_url ? (
           <img
             src={contact.avatar_url}
@@ -497,6 +498,12 @@ function ConversationItem({
         ) : (
           initials
         )}
+        <span
+          aria-hidden
+          className="absolute -right-0.5 -bottom-0.5 flex size-4 items-center justify-center rounded-full bg-[#25D366] text-white ring-2 ring-card"
+        >
+          <WhatsAppIcon className="size-2.5" />
+        </span>
       </div>
 
       {/* Content */}

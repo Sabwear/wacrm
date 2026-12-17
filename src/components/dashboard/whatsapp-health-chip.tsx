@@ -6,6 +6,7 @@ import { useFormatter, useTranslations } from 'next-intl'
 
 import type { PhoneHealth } from '@/lib/whatsapp/phone-health'
 import { cn } from '@/lib/utils'
+import { WhatsAppIcon } from '@/components/icons/whatsapp-icon'
 
 const DOT_CLASS = {
   GREEN: 'bg-status-good',
@@ -55,10 +56,11 @@ export function WhatsAppHealthChip() {
     <Link
       href="/settings?tab=whatsapp"
       title={t('title')}
-      className="inline-flex h-8 max-w-full items-center gap-2 rounded-lg border border-border bg-card px-2.5 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      className="inline-flex h-8 max-w-full items-center gap-2 rounded-full border border-border/80 bg-card/80 px-3 text-xs text-muted-foreground shadow-xs transition-colors hover:border-foreground/20 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
     >
+      <WhatsAppIcon className="size-3.5 text-[#25D366]" />
       <span className={cn('size-2 shrink-0 rounded-full', dot)} aria-hidden />
-      <span className="truncate">{label}</span>
+      <span className="truncate font-medium">{label}</span>
     </Link>
   )
 }

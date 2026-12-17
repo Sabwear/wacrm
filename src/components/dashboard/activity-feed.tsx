@@ -3,13 +3,13 @@
 import Link from 'next/link'
 import { useState } from 'react'
 import {
-  MessageSquare,
   UserPlus,
   Briefcase,
   Radio,
   Zap,
   Inbox,
 } from 'lucide-react'
+import { WhatsAppIcon } from '@/components/icons/whatsapp-icon'
 import type { ComponentType } from 'react'
 import type { ActivityItem, ActivityKind } from '@/lib/dashboard/types'
 import { cn } from '@/lib/utils'
@@ -25,7 +25,7 @@ const PAGE_SIZES = [5, 10, 20, 50] as const
 type PageSize = (typeof PAGE_SIZES)[number]
 
 const KIND_ICON: Record<ActivityKind, ComponentType<{ className?: string }>> = {
-  message: MessageSquare,
+  message: WhatsAppIcon,
   contact: UserPlus,
   deal: Briefcase,
   broadcast: Radio,
@@ -51,7 +51,7 @@ export function ActivityFeed({ items, loading }: ActivityFeedProps) {
     i === 0 || totalLoaded > PAGE_SIZES[i - 1]
 
   return (
-    <section className="overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10">
+    <section className="overflow-hidden rounded-xl border border-border/80 bg-card shadow-xs">
       <header className="flex items-center justify-between border-b border-border px-5 py-4">
         <h2 className="text-base font-medium text-foreground">{t('title')}</h2>
         <Link
