@@ -138,3 +138,35 @@ describe("middleware — every dashboard route requires a session", () => {
     expect(new URL(res.headers.get("location")!).pathname).toBe("/login");
   });
 });
+
+describe("middleware — setup fallback when Supabase env vars are missing", () => {
+  it("redirects page requests to /setup instead of throwing", async () => {
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+    const res = await middleware(new NextRequest("https://app.test/login"));
+
+    expect(res.status).toBe(307);
+    expect(new URL(res.headers.get("location")!).pathname).toBe("/setup");
+  });
+
+  it("lets /setup and /api/* pass through when Supabase env vars are missing", async () => {
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+    const setupRes = await middleware(new NextRequest("https://app.test/setup"));
+    expect(setupRes.status).toBe(200);
+
+    const apiRes = await middleware(new NextRequest("https://app.test/api/health"));
+    expect(apiRes.status).toBe(200);
+  });
+
+  it("redirects /setup to /login once Supabase env vars are configured", async () => {
+    mockUser = null;
+
+    const res = await middleware(new NextRequest("https://app.test/setup"));
+
+    expect(res.status).toBe(307);
+    expect(new URL(res.headers.get("location")!).pathname).toBe("/login");
+  });
+});

@@ -109,6 +109,11 @@ export default async function RootLayout({
     >
       <head>
         <Script
+          id="runtime-env"
+          src="/api/runtime-env"
+          strategy="beforeInteractive"
+        />
+        <Script
           id="theme-boot"
           strategy="beforeInteractive"
           dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }}
