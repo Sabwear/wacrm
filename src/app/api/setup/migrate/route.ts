@@ -7,6 +7,7 @@ interface MigrateRequestBody {
   supabaseUrl?: unknown;
   projectRef?: unknown;
   accessToken?: unknown;
+  siteUrl?: unknown;
   action?: unknown;
   batchSize?: unknown;
 }
@@ -178,6 +179,51 @@ async function fetchProjectApiKeys(projectRef: string, accessToken: string) {
   }
 }
 
+async function syncSupabaseAuthUrls(
+  projectRef: string,
+  accessToken: string,
+  siteUrl: string,
+): Promise<boolean> {
+  const cleanOrigin = siteUrl.trim().replace(/\/+$/, "");
+  if (!/^https?:\/\/[^/\s]+$/i.test(cleanOrigin)) return false;
+
+  try {
+    const current = await supabaseManagementFetch<{
+      site_url?: string;
+      uri_allow_list?: string;
+    }>(`/projects/${encodeURIComponent(projectRef)}/config/auth`, accessToken);
+
+    const existingList = (current?.uri_allow_list ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const wildcard = `${cleanOrigin}/**`;
+    const mergedList = existingList.includes(wildcard)
+      ? existingList
+      : [...existingList, wildcard];
+
+    const currentSite = (current?.site_url ?? "").trim();
+    const shouldReplaceSite =
+      !currentSite || currentSite.startsWith("http://localhost");
+
+    await supabaseManagementFetch(
+      `/projects/${encodeURIComponent(projectRef)}/config/auth`,
+      accessToken,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(shouldReplaceSite ? { site_url: cleanOrigin } : {}),
+          uri_allow_list: mergedList.join(","),
+        }),
+      },
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function POST(req: Request) {
   await connection();
 
@@ -201,6 +247,8 @@ export async function POST(req: Request) {
     typeof body.projectRef === "string" ? body.projectRef.trim() : "";
   const accessToken =
     typeof body.accessToken === "string" ? body.accessToken.trim() : "";
+  const siteUrl =
+    typeof body.siteUrl === "string" ? body.siteUrl.trim() : "";
   const action =
     body.action === "apply-next"
       ? "apply-next"
@@ -257,15 +305,19 @@ export async function POST(req: Request) {
         });
       }
 
-      const [keys, appliedSet] = await Promise.all([
+      const [keys, appliedSet, authConfigured] = await Promise.all([
         fetchProjectApiKeys(targetRef, accessToken),
         ensureAndListAppliedVersions(targetRef, accessToken),
+        siteUrl
+          ? syncSupabaseAuthUrls(targetRef, accessToken, siteUrl)
+          : Promise.resolve(false),
       ]);
       const summary = buildStatusSummary(appliedSet);
 
       return NextResponse.json({
         ok: true,
         projects,
+        authConfigured,
         selectedProject: {
           ref: targetRef,
           supabaseUrl: `https://${targetRef}.supabase.co`,
@@ -346,10 +398,15 @@ COMMIT;`;
     }
 
     const finalSummary = buildStatusSummary(appliedSet);
+    const authConfigured =
+      finalSummary.done && siteUrl
+        ? await syncSupabaseAuthUrls(parsedRef, accessToken, siteUrl)
+        : false;
     return NextResponse.json({
       ok: true,
       projectRef: parsedRef,
       appliedNow,
+      authConfigured,
       total: finalSummary.total,
       appliedCount: finalSummary.appliedCount,
       remainingCount: finalSummary.remainingCount,

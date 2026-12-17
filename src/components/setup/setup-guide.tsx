@@ -165,6 +165,7 @@ export function SetupGuide({
           accessToken: token,
           supabaseUrl: values.supabaseUrl,
           projectRef: overrideRef ?? (selectedRef || undefined),
+          siteUrl: values.siteUrl,
           action: "discover",
         }),
       });
@@ -236,6 +237,7 @@ export function SetupGuide({
             accessToken: token,
             projectRef,
             supabaseUrl: values.supabaseUrl,
+            siteUrl: values.siteUrl,
             action: "apply-next",
             batchSize: 5,
           }),

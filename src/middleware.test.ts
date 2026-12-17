@@ -194,4 +194,17 @@ describe("middleware — setup fallback when Supabase env vars are missing", () 
       else store[sym] = prevCtx;
     }
   });
+
+  it("forwards root /?code=... auth callbacks to /auth/callback preserving query", async () => {
+    mockUser = null;
+
+    const res = await middleware(
+      new NextRequest("https://app.test/?code=abc-123"),
+    );
+
+    expect(res.status).toBe(307);
+    expect(res.headers.get("location")).toBe(
+      "https://app.test/auth/callback?code=abc-123",
+    );
+  });
 });

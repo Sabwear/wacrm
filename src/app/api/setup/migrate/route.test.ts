@@ -120,6 +120,7 @@ describe("POST /api/setup/migrate", () => {
       ok: true,
       projectRef: "proj123",
       appliedNow: ["002_second.sql"],
+      authConfigured: false,
       total: 2,
       appliedCount: 2,
       remainingCount: 0,
@@ -175,6 +176,7 @@ describe("POST /api/setup/migrate", () => {
     expect(json).toEqual({
       ok: true,
       projects: [{ id: "projabc", name: "My CRM", region: "eu-west-1", status: "" }],
+      authConfigured: false,
       selectedProject: {
         ref: "projabc",
         supabaseUrl: "https://projabc.supabase.co",
@@ -188,6 +190,60 @@ describe("POST /api/setup/migrate", () => {
         done: false,
         nextFilename: "002_second.sql",
       },
+    });
+  });
+
+  it("configures Supabase Auth site_url and uri_allow_list when siteUrl is provided", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify([{ id: "projabc", name: "My CRM", region: "eu-west-1" }]),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(new Response("[]", { status: 200 }))
+      .mockResolvedValueOnce(new Response("[]", { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            site_url: "http://localhost:3000",
+            uri_allow_list: "",
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([{ version: "001" }]), { status: 200 }),
+      )
+      .mockResolvedValueOnce(new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { POST } = await import("./route");
+    const res = await POST(
+      new Request("https://app.test/api/setup/migrate", {
+        method: "POST",
+        body: JSON.stringify({
+          accessToken: "sbp_token",
+          siteUrl: "https://watsapp.example.workers.dev",
+          action: "discover",
+        }),
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.authConfigured).toBe(true);
+    const patchCall = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        typeof url === "string" &&
+        url.endsWith("/config/auth") &&
+        init?.method === "PATCH",
+    );
+    expect(patchCall).toBeDefined();
+    expect(JSON.parse(patchCall![1].body as string)).toEqual({
+      site_url: "https://watsapp.example.workers.dev",
+      uri_allow_list: "https://watsapp.example.workers.dev/**",
     });
   });
 });

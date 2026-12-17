@@ -47,6 +47,20 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(url)
   }
 
+  // If Supabase falls back to Site URL `/` with an auth `?code=` or
+  // `?token_hash=&type=`, forward it to `/auth/callback` instead of letting
+  // `/` redirect to `/dashboard` and discard the verification code.
+  if (
+    pathname === '/' &&
+    (request.nextUrl.searchParams.has('code') ||
+      (request.nextUrl.searchParams.has('token_hash') &&
+        request.nextUrl.searchParams.has('type')))
+  ) {
+    const url = request.nextUrl.clone()
+    url.pathname = '/auth/callback'
+    return NextResponse.redirect(url)
+  }
+
   let supabaseResponse = NextResponse.next({ request })
 
   const supabase = createServerClient(
