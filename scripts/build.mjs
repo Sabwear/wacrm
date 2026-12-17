@@ -5,6 +5,13 @@ const insideOpenNext =
   process.env.NEXT_PRIVATE_STANDALONE === "true" ||
   process.env.__OPENNEXT_BUILDING === "1";
 
+if (!insideOpenNext) {
+  execSync("node scripts/bundle-migrations.mjs", {
+    stdio: "inherit",
+    env: process.env,
+  });
+}
+
 if (inWorkersBuilds && !insideOpenNext) {
   execSync("npx opennextjs-cloudflare build", {
     stdio: "inherit",

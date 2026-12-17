@@ -17,6 +17,8 @@ const eslintConfig = defineConfig([
     "cloudflare-env.d.ts",
     // Vendored minified opus-recorder encoder worker (served statically).
     "public/opus/**",
+    // Auto-generated SQL migrations bundle.
+    "src/lib/setup/migrations.generated.ts",
   ]),
 ]);
 

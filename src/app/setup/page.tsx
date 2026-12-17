@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { SetupGuide } from "@/components/setup/setup-guide";
 import type { SetupStatus } from "@/lib/setup/env-bundle";
+import { BUNDLED_MIGRATIONS } from "@/lib/setup/migrations.generated";
 
 function randomHex(bytes: number): string {
   const arr = new Uint8Array(bytes);
@@ -44,6 +45,7 @@ export default async function SetupPage() {
   return (
     <SetupGuide
       status={status}
+      migrationCount={BUNDLED_MIGRATIONS.length}
       defaults={{
         encryptionKey: randomHex(32),
         cronSecret: randomHex(32),
