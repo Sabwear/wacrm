@@ -1,6 +1,14 @@
-import { connection } from "next/server";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { SetupGuide, type SetupStatus } from "@/components/setup/setup-guide";
+import { connection } from "next/server";
+import { SetupGuide } from "@/components/setup/setup-guide";
+import type { SetupStatus } from "@/lib/setup/env-bundle";
+
+function randomHex(bytes: number): string {
+  const arr = new Uint8Array(bytes);
+  crypto.getRandomValues(arr);
+  return Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
+}
 
 export default async function SetupPage() {
   await connection();
@@ -17,11 +25,30 @@ export default async function SetupPage() {
     ),
     metaAppSecret: Boolean(process.env["META_APP_SECRET"]?.trim()),
     cronSecret: Boolean(process.env["AUTOMATION_CRON_SECRET"]?.trim()),
+    siteUrl: Boolean(process.env["NEXT_PUBLIC_SITE_URL"]?.trim()),
   };
 
   if (status.supabaseUrl && status.supabaseAnonKey) {
     redirect("/login");
   }
 
-  return <SetupGuide status={status} />;
+  const reqHeaders = await headers();
+  const host = reqHeaders.get("x-forwarded-host") ?? reqHeaders.get("host");
+  const proto =
+    reqHeaders.get("x-forwarded-proto") ??
+    (host?.startsWith("localhost") || host?.startsWith("127.0.0.1")
+      ? "http"
+      : "https");
+  const siteUrl = host ? `${proto}://${host}` : "";
+
+  return (
+    <SetupGuide
+      status={status}
+      defaults={{
+        encryptionKey: randomHex(32),
+        cronSecret: randomHex(32),
+        siteUrl,
+      }}
+    />
+  );
 }
