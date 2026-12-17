@@ -40,11 +40,22 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(url)
   }
 
-  if (pathname === '/setup') {
-    const url = request.nextUrl.clone()
-    url.pathname = '/login'
-    url.search = ''
-    return NextResponse.redirect(url)
+  if (
+    pathname === '/setup' ||
+    pathname === '/api/setup/migrate' ||
+    pathname === '/api/setup/migrations.sql'
+  ) {
+    const { isDatabaseMissing } = await import('@/lib/setup/guard')
+    if (await isDatabaseMissing(supabaseUrl, supabaseAnonKey)) {
+      return NextResponse.next({ request })
+    }
+    if (pathname === '/setup') {
+      const url = request.nextUrl.clone()
+      url.pathname = '/login'
+      url.search = ''
+      return NextResponse.redirect(url)
+    }
+    return NextResponse.next({ request })
   }
 
   // If Supabase falls back to Site URL `/` with an auth `?code=` or

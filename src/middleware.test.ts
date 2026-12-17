@@ -17,6 +17,12 @@ let refreshedCookies: Array<{
   options: Record<string, unknown>;
 }> = [];
 
+let mockDbMissing = false;
+
+vi.mock("@/lib/setup/guard", () => ({
+  isDatabaseMissing: async () => mockDbMissing,
+}));
+
 vi.mock("@supabase/ssr", () => ({
   createServerClient: (
     _url: string,
@@ -206,5 +212,23 @@ describe("middleware — setup fallback when Supabase env vars are missing", () 
     expect(res.headers.get("location")).toBe(
       "https://app.test/auth/callback?code=abc-123",
     );
+  });
+
+  it("keeps /setup and /api/setup/migrate open when env is set but database tables are missing", async () => {
+    mockUser = null;
+    mockDbMissing = true;
+    try {
+      const setupRes = await middleware(
+        new NextRequest("https://app.test/setup"),
+      );
+      expect(setupRes.status).toBe(200);
+
+      const migrateRes = await middleware(
+        new NextRequest("https://app.test/api/setup/migrate"),
+      );
+      expect(migrateRes.status).toBe(200);
+    } finally {
+      mockDbMissing = false;
+    }
   });
 });

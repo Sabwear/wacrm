@@ -1,11 +1,11 @@
 import { connection, NextResponse } from "next/server";
-import { isSetupCompleted } from "@/lib/setup/guard";
+import { isMigrationSetupAllowed } from "@/lib/setup/guard";
 import { BUNDLED_MIGRATIONS } from "@/lib/setup/migrations.generated";
 
 export async function GET() {
   await connection();
 
-  if (isSetupCompleted()) {
+  if (!(await isMigrationSetupAllowed())) {
     return NextResponse.json(
       { error: "Setup is already completed." },
       { status: 403 },

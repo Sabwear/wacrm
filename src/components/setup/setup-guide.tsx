@@ -78,10 +78,12 @@ function downloadTextFile(filename: string, content: string, mimeType: string) {
 
 export function SetupGuide({
   status,
+  dbMissing = true,
   migrationCount,
   defaults,
 }: {
   status: SetupStatus;
+  dbMissing?: boolean;
   migrationCount: number;
   defaults: SetupGuideDefaults;
 }) {
@@ -380,8 +382,9 @@ export function SetupGuide({
               </Button>
             </div>
             <CardDescription className="text-muted-foreground">
-              Two quick steps to connect Supabase, create your database tables (
-              {migrationCount} migrations), and push your config to Cloudflare.
+              {status.supabaseUrl && status.supabaseAnonKey && dbMissing
+                ? `Your Cloudflare environment is connected, but the Supabase database tables (${migrationCount} migrations) have not been created yet.`
+                : `Two quick steps to connect Supabase, create your database tables (${migrationCount} migrations), and push your config to Cloudflare.`}
             </CardDescription>
 
             {/* Live Worker Env Status Chips */}
@@ -403,6 +406,20 @@ export function SetupGuide({
                   {chip.label}
                 </span>
               ))}
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                  !dbMissing || migrationState?.done
+                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-500"
+                    : "border-amber-500/30 bg-amber-500/10 text-amber-500"
+                }`}
+              >
+                {!dbMissing || migrationState?.done ? (
+                  <CheckCircle2 className="h-3 w-3" />
+                ) : (
+                  <AlertCircle className="h-3 w-3" />
+                )}
+                Database Tables
+              </span>
             </div>
           </CardHeader>
 
@@ -497,27 +514,31 @@ export function SetupGuide({
                       <div className="text-[11px] text-muted-foreground">
                         {values.supabaseAnonKey ? "Anon Key ready ✓" : "Anon Key missing"}{" "}
                         ·{" "}
-                        {values.supabaseServiceRoleKey
+                        {values.supabaseServiceRoleKey || status.supabaseServiceRoleKey
                           ? "Service Role ready ✓"
                           : "Service Role missing"}
                       </div>
                     </div>
 
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={migrationRunning || migrationChecking}
-                      onClick={runAllMigrations}
-                    >
-                      {migrationRunning ? (
-                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Play className="mr-1.5 h-3.5 w-3.5" />
-                      )}
-                      {migrationState?.done
-                        ? "Database Ready"
-                        : `Run ${migrationState?.remainingCount ?? migrationCount} Migrations`}
-                    </Button>
+                    {migrationState?.done ? (
+                      <a href="/dashboard" className={buttonVariants({ size: "sm" })}>
+                        Open Dashboard
+                      </a>
+                    ) : (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={migrationRunning || migrationChecking}
+                        onClick={runAllMigrations}
+                      >
+                        {migrationRunning ? (
+                          <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Play className="mr-1.5 h-3.5 w-3.5" />
+                        )}
+                        Run {migrationState?.remainingCount ?? migrationCount} Migrations
+                      </Button>
+                    )}
                   </div>
 
                   {migrationState && (

@@ -40,9 +40,13 @@ describe("POST /api/setup/migrate", () => {
     else process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = originalAnon;
   });
 
-  it("blocks access with 403 once setup is completed", async () => {
+  it("blocks access with 403 once setup and database tables are completed", async () => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = "https://demo.supabase.co";
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce(new Response("[]", { status: 200 })),
+    );
     const { POST } = await import("./route");
     const res = await POST(
       new Request("https://app.test/api/setup/migrate", {
@@ -55,6 +59,40 @@ describe("POST /api/setup/migrate", () => {
       }),
     );
     expect(res.status).toBe(403);
+  });
+
+  it("allows migration status when env is set but public.profiles is missing", async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = "https://proj123.supabase.co";
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            code: "PGRST205",
+            message: "Could not find the table 'public.profiles' in the schema cache",
+          }),
+          { status: 404 },
+        ),
+      )
+      .mockResolvedValueOnce(new Response("[]", { status: 200 }))
+      .mockResolvedValueOnce(new Response("[]", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { POST } = await import("./route");
+    const res = await POST(
+      new Request("https://app.test/api/setup/migrate", {
+        method: "POST",
+        body: JSON.stringify({
+          supabaseUrl: "https://proj123.supabase.co",
+          accessToken: "sbp_token",
+          action: "status",
+        }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.remainingCount).toBe(2);
   });
 
   it("reports applied and remaining migrations on status", async () => {

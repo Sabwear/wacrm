@@ -1,6 +1,6 @@
 import { connection, NextResponse } from "next/server";
 import { extractSupabaseProjectRef } from "@/lib/setup/env-bundle";
-import { isSetupCompleted } from "@/lib/setup/guard";
+import { isMigrationSetupAllowed } from "@/lib/setup/guard";
 import { BUNDLED_MIGRATIONS } from "@/lib/setup/migrations.generated";
 
 interface MigrateRequestBody {
@@ -227,7 +227,7 @@ async function syncSupabaseAuthUrls(
 export async function POST(req: Request) {
   await connection();
 
-  if (isSetupCompleted()) {
+  if (!(await isMigrationSetupAllowed())) {
     return NextResponse.json(
       { error: "Setup is already completed." },
       { status: 403 },

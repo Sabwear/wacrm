@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { SetupGuide } from "@/components/setup/setup-guide";
 import type { SetupStatus } from "@/lib/setup/env-bundle";
-import { readSetupEnv } from "@/lib/setup/guard";
+import { isDatabaseMissing, readSetupEnv } from "@/lib/setup/guard";
 import { BUNDLED_MIGRATIONS } from "@/lib/setup/migrations.generated";
 
 function randomHex(bytes: number): string {
@@ -48,7 +48,12 @@ export default async function SetupPage() {
     siteUrl: Boolean(siteUrlVal),
   };
 
-  if (status.supabaseUrl && status.supabaseAnonKey) {
+  const dbMissing =
+    status.supabaseUrl && status.supabaseAnonKey
+      ? await isDatabaseMissing(supabaseUrlVal, supabaseAnonVal)
+      : true;
+
+  if (status.supabaseUrl && status.supabaseAnonKey && !dbMissing) {
     redirect("/login");
   }
 
@@ -64,6 +69,7 @@ export default async function SetupPage() {
   return (
     <SetupGuide
       status={status}
+      dbMissing={dbMissing}
       migrationCount={BUNDLED_MIGRATIONS.length}
       defaults={{
         supabaseUrl: supabaseUrlVal,
