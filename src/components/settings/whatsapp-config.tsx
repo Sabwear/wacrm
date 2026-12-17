@@ -18,6 +18,8 @@ import {
   RefreshCw,
   Send,
   Trash2,
+  QrCode,
+  Download,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/hooks/use-auth';
@@ -77,11 +79,24 @@ type BridgeQueueItem = {
 };
 
 type BridgeQueueState = {
+  migration_required?: boolean;
   bridge_status: 'online' | 'standby' | 'offline';
   last_seen_at: string | null;
   bridge_label: string | null;
   counts: { pending: number; claimed: number; sent: number; failed: number };
   items: BridgeQueueItem[];
+};
+
+type BridgeQrState = {
+  migration_required?: boolean;
+  configured?: boolean;
+  state: 'disconnected' | 'qr' | 'connecting' | 'open' | 'closed';
+  online_status?: 'online' | 'standby' | 'offline';
+  phone?: string | null;
+  last_seen_at?: string | null;
+  qr_updated_at?: string | null;
+  qr_svg?: string | null;
+  qr_data_url?: string | null;
 };
 
 export function WhatsAppConfig() {
@@ -129,6 +144,9 @@ export function WhatsAppConfig() {
   const [savingBridge, setSavingBridge] = useState(false);
   const [bridgeQueue, setBridgeQueue] = useState<BridgeQueueState | null>(null);
   const [loadingQueue, setLoadingQueue] = useState(false);
+  const [bridgeQr, setBridgeQr] = useState<BridgeQrState | null>(null);
+  const [loadingQr, setLoadingQr] = useState(false);
+  const [bridgeMigrationRequired, setBridgeMigrationRequired] = useState(false);
 
   // Bridge simulator state
   const [simPhone, setSimPhone] = useState('+14155550101');
@@ -165,11 +183,30 @@ export function WhatsAppConfig() {
       if (res.ok) {
         const data = (await res.json()) as BridgeQueueState;
         setBridgeQueue(data);
+        if (data.migration_required) setBridgeMigrationRequired(true);
       }
     } catch {
       // non-fatal
     } finally {
       setLoadingQueue(false);
+    }
+  }, []);
+
+  const fetchBridgeQr = useCallback(async (silent = false) => {
+    if (!silent) setLoadingQr(true);
+    try {
+      const res = await fetch('/api/whatsapp/bridge/qr', { method: 'GET' });
+      if (res.ok) {
+        const data = (await res.json()) as BridgeQrState;
+        setBridgeQr(data);
+        if (data.migration_required) {
+          setBridgeMigrationRequired(true);
+        }
+      }
+    } catch {
+      // non-fatal
+    } finally {
+      if (!silent) setLoadingQr(false);
     }
   }, []);
 
@@ -253,8 +290,13 @@ export function WhatsAppConfig() {
             setWabaSubscription(null);
           }
 
+          if (payload.bridge_migration_required) {
+            setBridgeMigrationRequired(true);
+          }
+
           if (payload.connection_mode === 'bridge' || data.bridge_secret) {
             void fetchBridgeQueue();
+            void fetchBridgeQr(true);
           }
         } catch (err) {
           console.error('Health check failed:', err);
@@ -273,7 +315,7 @@ export function WhatsAppConfig() {
     } finally {
       setLoading(false);
     }
-  }, [supabase, t, fetchBridgeQueue]);
+  }, [supabase, t, fetchBridgeQueue, fetchBridgeQr]);
 
   useEffect(() => {
     if (authLoading || profileLoading) return;
@@ -286,6 +328,15 @@ export function WhatsAppConfig() {
     loadedAccountIdRef.current = accountId;
     fetchConfig(accountId);
   }, [authLoading, profileLoading, user?.id, accountId, fetchConfig]);
+
+  useEffect(() => {
+    if (activeMode !== 'bridge' || bridgeMigrationRequired) return;
+    void fetchBridgeQr(true);
+    const id = window.setInterval(() => {
+      void fetchBridgeQr(true);
+    }, 3500);
+    return () => window.clearInterval(id);
+  }, [activeMode, bridgeMigrationRequired, fetchBridgeQr]);
 
   async function handleToggleMirrorMedia(next: boolean) {
     if (!config || !accountId || savingMirror) return;
@@ -774,6 +825,137 @@ export function WhatsAppConfig() {
 
           {activeMode === 'bridge' ? (
             <>
+              {bridgeMigrationRequired && (
+                <Alert className="bg-amber-950/35 border-amber-600/50">
+                  <AlertTriangle className="size-4 text-amber-400" />
+                  <AlertTitle className="text-amber-200 text-sm">
+                    {t('bridgeMigrationTitle')}
+                  </AlertTitle>
+                  <AlertDescription className="text-amber-100/80 text-xs mt-1 space-y-3">
+                    <p>{t('bridgeMigrationDesc')}</p>
+                    <a
+                      href="/setup"
+                      className="inline-flex items-center gap-1.5 rounded-md bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-500 transition-colors"
+                    >
+                      <Zap className="size-3.5" />
+                      {t('bridgeMigrationAction')}
+                    </a>
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              {/* Live QR Code Pairing Card */}
+              <Card>
+                <CardHeader className="pb-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <QrCode className="size-4 text-primary" />
+                      <CardTitle className="text-base">{t('bridgeQrTitle')}</CardTitle>
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void fetchBridgeQr(false)}
+                      disabled={loadingQr}
+                    >
+                      <RefreshCw className={`size-3.5 ${loadingQr ? 'animate-spin' : ''}`} />
+                      {t('bridgeQrRefresh')}
+                    </Button>
+                  </div>
+                  <CardDescription>{t('bridgeQrDesc')}</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  {bridgeQr?.state === 'open' ? (
+                    <div className="flex items-center gap-3 rounded-lg border border-emerald-600/40 bg-emerald-950/20 p-4">
+                      <CheckCircle2 className="size-6 text-emerald-400 shrink-0" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium text-emerald-200">
+                          {t('bridgeQrConnected')}
+                        </p>
+                        {(bridgeQr.phone || bridgeQueue?.bridge_label) && (
+                          <p className="text-xs font-mono text-emerald-300/80 mt-0.5">
+                            {bridgeQr.phone || bridgeQueue?.bridge_label}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  ) : bridgeQr?.qr_svg || bridgeQr?.qr_data_url ? (
+                    <div className="flex flex-col items-center gap-3 rounded-lg border border-border bg-muted/30 p-5 text-center">
+                      {bridgeQr.qr_svg ? (
+                        <div
+                          className="rounded-xl bg-white p-3 shadow-sm [&>svg]:h-56 [&>svg]:w-56"
+                          dangerouslySetInnerHTML={{ __html: bridgeQr.qr_svg }}
+                        />
+                      ) : (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={bridgeQr.qr_data_url!}
+                          alt="WhatsApp Pairing QR Code"
+                          className="h-56 w-56 rounded-xl bg-white p-2 shadow-sm"
+                        />
+                      )}
+                      <p className="text-xs text-muted-foreground max-w-sm">
+                        {t('bridgeQrScanHint')}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-3 rounded-lg border border-dashed border-border bg-muted/20 p-4 text-xs text-muted-foreground">
+                      <Loader2 className="size-4 animate-spin text-primary shrink-0" />
+                      <span>{t('bridgeQrWaiting')}</span>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+
+              {/* No-Terminal 1-Click Cloud Deploy Card */}
+              <Card>
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base">{t('bridgeCloudDeployTitle')}</CardTitle>
+                  <CardDescription>{t('bridgeCloudDeployDesc')}</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <div className="flex flex-wrap gap-2">
+                    <a
+                      href="https://render.com/deploy?repo=https://github.com/Sabwear/wacrm"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3.5 py-2 text-xs font-medium text-primary-foreground hover:bg-primary/90 transition-colors"
+                    >
+                      <ExternalLink className="size-3.5" />
+                      {t('bridgeDeployRender')}
+                    </a>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        navigator.clipboard.writeText(origin);
+                        toast.success(t('bridgeUrlCopied'));
+                      }}
+                    >
+                      <Copy className="size-3.5" />
+                      {t('bridgeCopyUrl')}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        const blob = new Blob([envSnippet + '\n'], { type: 'text/plain;charset=utf-8' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = '.env';
+                        a.click();
+                        URL.revokeObjectURL(url);
+                        toast.success(t('bridgeEnvDownloaded'));
+                      }}
+                    >
+                      <Download className="size-3.5" />
+                      {t('bridgeDownloadEnv')}
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+
               {/* Bridge Heartbeat Banner */}
               <Alert className="bg-card border-border">
                 <div className="flex items-center justify-between gap-2">

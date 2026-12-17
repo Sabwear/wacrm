@@ -106,13 +106,37 @@ export async function GET() {
       )
     }
 
-    const { data: config, error: configError } = await supabase
+    let bridgeMigrationRequired = false
+    let { data: config, error: configError } = await supabase
       .from('whatsapp_config')
       .select(
         'phone_number_id, waba_id, access_token, status, connection_mode, bridge_url, bridge_secret, bridge_label, bridge_last_seen_at',
       )
       .eq('account_id', accountId)
       .maybeSingle()
+
+    if (
+      configError &&
+      /PGRST204|42703|does not exist|Could not find/i.test(configError.message)
+    ) {
+      bridgeMigrationRequired = true
+      const fallback = await supabase
+        .from('whatsapp_config')
+        .select('phone_number_id, waba_id, access_token, status')
+        .eq('account_id', accountId)
+        .maybeSingle()
+      config = fallback.data
+        ? {
+            ...fallback.data,
+            connection_mode: 'meta_api',
+            bridge_url: null,
+            bridge_secret: null,
+            bridge_label: null,
+            bridge_last_seen_at: null,
+          }
+        : null
+      configError = fallback.error
+    }
 
     if (configError) {
       console.error('Error fetching whatsapp_config:', configError)
@@ -126,6 +150,7 @@ export async function GET() {
       return NextResponse.json(
         {
           connected: false,
+          bridge_migration_required: bridgeMigrationRequired,
           reason: 'no_config',
           message: t('whatsappConfig.noConfig'),
         },
@@ -249,6 +274,7 @@ export async function GET() {
       connected: true,
       connection_mode: mode,
       meta_configured: metaConfigured,
+      bridge_migration_required: bridgeMigrationRequired,
       bridge,
       phone_info: phoneInfo,
       waba_subscription: wabaSubscription,

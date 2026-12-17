@@ -1,3 +1,4 @@
+import http from 'node:http';
 import makeWASocket, {
   DisconnectReason,
   downloadMediaMessage,
@@ -10,6 +11,7 @@ import qrcode from 'qrcode-terminal';
 const WACRM_URL = (process.env.WACRM_URL || '').replace(/\/+$/, '');
 const BRIDGE_SECRET = (process.env.BRIDGE_SECRET || '').trim();
 const AUTH_DIR = process.env.BRIDGE_AUTH_DIR || './wa-auth';
+const PORT = Number.parseInt(process.env.PORT || '3001', 10) || 3001;
 const POLL_MS = Math.max(500, Number.parseInt(process.env.BRIDGE_POLL_MS || '1500', 10) || 1500);
 const SEND_DELAY_MS = Math.max(300, Number.parseInt(process.env.BRIDGE_SEND_DELAY_MS || '1200', 10) || 1200);
 
@@ -29,6 +31,11 @@ const headers = {
   Authorization: `Bearer ${BRIDGE_SECRET}`,
   'X-Bridge-Secret': BRIDGE_SECRET,
 };
+
+let currentState = 'connecting';
+let currentQr = null;
+let connectedPhone = null;
+let activeSendHandler = null;
 
 function toJid(phoneOrJid) {
   const s = String(phoneOrJid || '').trim();
@@ -65,6 +72,103 @@ async function apiJson(path, options = {}) {
   return json;
 }
 
+async function pushQrState(payload) {
+  try {
+    await apiJson('/api/whatsapp/bridge/qr', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  } catch (err) {
+    console.warn('[bridge] QR state sync failed:', err.message);
+  }
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+      if (raw.length > 1024 * 1024) reject(new Error('Payload too large'));
+    });
+    req.on('end', () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function isAuthorizedHttp(req) {
+  const auth = req.headers.authorization || '';
+  const custom = req.headers['x-bridge-secret'] || '';
+  return auth === `Bearer ${BRIDGE_SECRET}` || custom === BRIDGE_SECRET;
+}
+
+const server = http.createServer(async (req, res) => {
+  const urlPath = (req.url || '/').split('?')[0];
+  res.setHeader('Content-Type', 'application/json');
+
+  if (req.method === 'GET' && (urlPath === '/' || urlPath === '/health')) {
+    res.writeHead(200);
+    res.end(JSON.stringify({ ok: true, state: currentState, phone: connectedPhone }));
+    return;
+  }
+
+  if (req.method === 'GET' && urlPath === '/qr') {
+    if (!isAuthorizedHttp(req)) {
+      res.writeHead(401);
+      res.end(JSON.stringify({ error: 'Unauthorized' }));
+      return;
+    }
+    res.writeHead(200);
+    res.end(
+      JSON.stringify({
+        state: currentState,
+        qr: currentQr,
+        phone: connectedPhone,
+      }),
+    );
+    return;
+  }
+
+  if (req.method === 'POST' && urlPath === '/send') {
+    if (!isAuthorizedHttp(req)) {
+      res.writeHead(401);
+      res.end(JSON.stringify({ error: 'Unauthorized' }));
+      return;
+    }
+    if (!activeSendHandler) {
+      res.writeHead(503);
+      res.end(JSON.stringify({ error: 'WhatsApp socket is not connected yet' }));
+      return;
+    }
+    try {
+      const body = await readJsonBody(req);
+      const messageId = await activeSendHandler({
+        to: body.to,
+        type: body.type || 'text',
+        payload: body.payload || {},
+      });
+      res.writeHead(200);
+      res.end(JSON.stringify({ ok: true, messageId }));
+    } catch (err) {
+      res.writeHead(500);
+      res.end(JSON.stringify({ error: err?.message || 'Send failed' }));
+    }
+    return;
+  }
+
+  res.writeHead(404);
+  res.end(JSON.stringify({ error: 'Not found' }));
+});
+
+server.listen(PORT, () => {
+  console.log(`[bridge] HTTP status/QR server listening on port ${PORT}`);
+});
+
 async function startBridge() {
   const { state, saveCreds } = await loadMultiFileAuthState(AUTH_DIR);
   const { version } = await fetchLatestBaileysVersion();
@@ -77,8 +181,76 @@ async function startBridge() {
     markOnlineOnConnect: false,
   });
 
-  let connectedPhone = null;
   let pollingActive = false;
+
+  async function processOutboxItem(item) {
+    const jid = toJid(item.to);
+    const payload = item.payload || {};
+
+    if (item.type === 'typing') {
+      await sock.sendPresenceUpdate('composing', jid);
+      return null;
+    }
+
+    if (item.type === 'reaction') {
+      const sent = await sock.sendMessage(jid, {
+        react: {
+          text: String(payload.emoji || ''),
+          key: {
+            remoteJid: jid,
+            id: String(payload.targetMessageId || ''),
+            fromMe: false,
+          },
+        },
+      });
+      return sent?.key?.id || null;
+    }
+
+    const quoted = payload.contextMessageId
+      ? {
+          quoted: {
+            key: { remoteJid: jid, id: String(payload.contextMessageId) },
+            message: { conversation: '' },
+          },
+        }
+      : undefined;
+
+    if (
+      item.type === 'image' ||
+      item.type === 'video' ||
+      item.type === 'document' ||
+      item.type === 'audio' ||
+      (item.type === 'template' && payload.mediaUrl)
+    ) {
+      const mediaKind = item.type === 'template' ? payload.mediaKind || 'image' : item.type;
+      const caption = item.type === 'template' ? payload.text : payload.caption;
+      const urlObj = { url: String(payload.mediaUrl) };
+
+      let msgContent;
+      if (mediaKind === 'image') {
+        msgContent = { image: urlObj, ...(caption ? { caption } : {}) };
+      } else if (mediaKind === 'video') {
+        msgContent = { video: urlObj, ...(caption ? { caption } : {}) };
+      } else if (mediaKind === 'audio') {
+        msgContent = { audio: urlObj, ptt: true };
+      } else {
+        msgContent = {
+          document: urlObj,
+          fileName: payload.filename || 'document',
+          ...(caption ? { caption } : {}),
+        };
+      }
+      const sent = await sock.sendMessage(jid, msgContent, quoted);
+      return sent?.key?.id || null;
+    }
+
+    const sent = await sock.sendMessage(
+      jid,
+      { text: String(payload.text || '') },
+      quoted,
+    );
+    return sent?.key?.id || null;
+  }
 
   sock.ev.on('creds.update', saveCreds);
 
@@ -86,21 +258,29 @@ async function startBridge() {
     const { connection, lastDisconnect, qr } = update;
 
     if (qr) {
-      console.log('\nScan this QR code with WhatsApp (Linked Devices -> Link a Device):\n');
+      currentState = 'qr';
+      currentQr = qr;
+      console.log('\nScan this QR code in wacrm Settings -> WhatsApp OR below:\n');
       qrcode.generate(qr, { small: true });
+      await pushQrState({ state: 'qr', qr });
+    }
+
+    if (connection === 'connecting') {
+      currentState = 'connecting';
+      await pushQrState({ state: 'connecting' });
     }
 
     if (connection === 'open') {
+      currentState = 'open';
+      currentQr = null;
       connectedPhone = jidToPhone(sock.user?.id || '');
+      activeSendHandler = processOutboxItem;
       console.log(`[bridge] Connected to WhatsApp as ${connectedPhone || 'linked device'}`);
-      try {
-        await apiJson('/api/whatsapp/bridge/outbox', {
-          method: 'POST',
-          body: JSON.stringify({ phone: connectedPhone, label: connectedPhone }),
-        });
-      } catch (err) {
-        console.warn('[bridge] Heartbeat announcement failed:', err.message);
-      }
+      await pushQrState({
+        state: 'open',
+        phone: connectedPhone,
+        label: connectedPhone,
+      });
       if (!pollingActive) {
         pollingActive = true;
         void pollOutboxLoop();
@@ -109,6 +289,10 @@ async function startBridge() {
 
     if (connection === 'close') {
       pollingActive = false;
+      activeSendHandler = null;
+      currentQr = null;
+      currentState = 'closed';
+      await pushQrState({ state: 'closed' });
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
       console.warn(`[bridge] Connection closed (code=${statusCode}). Reconnect=${shouldReconnect}`);
@@ -121,7 +305,6 @@ async function startBridge() {
     }
   });
 
-  // Forward incoming WhatsApp messages + reactions to wacrm
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
     if (type !== 'notify' && type !== 'append') return;
 
@@ -242,13 +425,11 @@ async function startBridge() {
     }
   });
 
-  // Forward outbound delivery & read receipts (ticks) back to wacrm
   sock.ev.on('messages.update', async (updates) => {
     for (const u of updates) {
       try {
         if (!u.key?.fromMe || !u.key?.id) continue;
         const statusNum = u.update?.status;
-        // Baileys status enum: 2=SERVER_ACK(sent), 3=DELIVERY_ACK(delivered), 4=READ(read), 5=PLAYED
         let mappedStatus = null;
         if (statusNum === 3) mappedStatus = 'delivered';
         else if (statusNum === 4 || statusNum === 5) mappedStatus = 'read';
@@ -269,76 +450,6 @@ async function startBridge() {
       }
     }
   });
-
-  async function processOutboxItem(item) {
-    const jid = toJid(item.to);
-    const payload = item.payload || {};
-
-    if (item.type === 'typing') {
-      await sock.sendPresenceUpdate('composing', jid);
-      return null;
-    }
-
-    if (item.type === 'reaction') {
-      const sent = await sock.sendMessage(jid, {
-        react: {
-          text: String(payload.emoji || ''),
-          key: {
-            remoteJid: jid,
-            id: String(payload.targetMessageId || ''),
-            fromMe: false,
-          },
-        },
-      });
-      return sent?.key?.id || null;
-    }
-
-    const quoted = payload.contextMessageId
-      ? {
-          quoted: {
-            key: { remoteJid: jid, id: String(payload.contextMessageId) },
-            message: { conversation: '' },
-          },
-        }
-      : undefined;
-
-    if (
-      item.type === 'image' ||
-      item.type === 'video' ||
-      item.type === 'document' ||
-      item.type === 'audio' ||
-      (item.type === 'template' && payload.mediaUrl)
-    ) {
-      const mediaKind = item.type === 'template' ? payload.mediaKind || 'image' : item.type;
-      const caption = item.type === 'template' ? payload.text : payload.caption;
-      const urlObj = { url: String(payload.mediaUrl) };
-
-      let msgContent;
-      if (mediaKind === 'image') {
-        msgContent = { image: urlObj, ...(caption ? { caption } : {}) };
-      } else if (mediaKind === 'video') {
-        msgContent = { video: urlObj, ...(caption ? { caption } : {}) };
-      } else if (mediaKind === 'audio') {
-        msgContent = { audio: urlObj, ptt: true };
-      } else {
-        msgContent = {
-          document: urlObj,
-          fileName: payload.filename || 'document',
-          ...(caption ? { caption } : {}),
-        };
-      }
-      const sent = await sock.sendMessage(jid, msgContent, quoted);
-      return sent?.key?.id || null;
-    }
-
-    // Text, rendered interactive menu, or text-only template
-    const sent = await sock.sendMessage(
-      jid,
-      { text: String(payload.text || '') },
-      quoted,
-    );
-    return sent?.key?.id || null;
-  }
 
   async function pollOutboxLoop() {
     while (pollingActive) {

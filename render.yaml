@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: wacrm-whatsapp-bridge
+    runtime: node
+    rootDir: scripts/whatsapp-bridge
+    buildCommand: npm install --omit=dev
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: WACRM_URL
+        sync: false
+      - key: BRIDGE_SECRET
+        sync: false
+      - key: BRIDGE_POLL_MS
+        value: "1500"
+      - key: BRIDGE_SEND_DELAY_MS
+        value: "1200"

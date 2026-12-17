@@ -318,6 +318,12 @@ export interface WhatsAppConfig {
   bridge_label?: string | null;
   /** Last heartbeat / poll / inbound timestamp from the connected bridge script. */
   bridge_last_seen_at?: string | null;
+  /** Latest WhatsApp Web QR pairing string or image data URI pushed by the bridge. */
+  bridge_qr?: string | null;
+  /** Timestamp when bridge_qr was last refreshed. */
+  bridge_qr_updated_at?: string | null;
+  /** Live bridge connection lifecycle state. */
+  bridge_state?: 'disconnected' | 'qr' | 'connecting' | 'open' | 'closed' | null;
   /**
    * Set when POST /{phone_number_id}/register last succeeded. NULL
    * means the number was saved but never actually subscribed for

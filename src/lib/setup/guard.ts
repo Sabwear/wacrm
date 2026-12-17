@@ -66,7 +66,7 @@ export async function isDatabaseMissing(
 
   try {
     const res = await fetch(
-      `${url}/rest/v1/whatsapp_config?select=app_secret_binding&limit=1`,
+      `${url}/rest/v1/whatsapp_config?select=bridge_qr&limit=1`,
       {
         method: "GET",
         headers: {

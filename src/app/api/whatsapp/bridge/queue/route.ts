@@ -57,6 +57,16 @@ export async function GET() {
     ])
 
     if (itemsErr) {
+      if (/PGRST204|PGRST205|42P01|42703|does not exist|Could not find/i.test(itemsErr.message)) {
+        return NextResponse.json({
+          migration_required: true,
+          bridge_status: 'offline',
+          last_seen_at: null,
+          bridge_label: null,
+          counts: { pending: 0, claimed: 0, sent: 0, failed: 0 },
+          items: [],
+        })
+      }
       return NextResponse.json({ error: itemsErr.message }, { status: 500 })
     }
 
